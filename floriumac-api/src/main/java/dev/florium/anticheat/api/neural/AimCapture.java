@@ -1,0 +1,113 @@
+package dev.florium.anticheat.api.neural;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Aim capture layout, validation and compatibility with persisted samples. */
+public final class AimCapture {
+    public static final int WINDOW_TICKS = 32;
+    public static final int ROTATION_CHANNELS = 12;
+    public static final int TARGET_YAW_ERROR = 12;
+    public static final int TARGET_PITCH_ERROR = 13;
+    public static final int TARGET_YAW_STEP = 14;
+    public static final int TARGET_PITCH_STEP = 15;
+    /** v9 uses an out-of-range yaw error for unavailable geometry. */
+    public static final double UNAVAILABLE_TARGET_YAW = 181;
+    public static final int GEOMETRY_VALID = 16;
+    public static final int TRACKING_CHANNELS = 17;
+
+    private static final NeuralSchema AIM_V6 = new NeuralSchema("aim", "aim-tick-v6", List.of(
+            "deltaYaw", "deltaPitch", "hitboxYawError", "hitboxPitchError",
+            "targetValid", "attackPhase", "deltaMillis", "distance",
+            "actorHorizontalMovement", "targetHorizontalMovement", "bearingYawDelta", "bearingPitchDelta",
+            "rotationChanged", "ticksSinceAttack", "accelYaw", "accelPitch"), 32);
+    private static final NeuralSchema AIM_V7 = new NeuralSchema("aim", "aim-tick-v7", List.of(
+            "deltaYaw", "deltaPitch",
+            "targetValid", "attackPhase", "deltaMillis", "distance",
+            "actorHorizontalMovement", "targetHorizontalMovement",
+            "rotationChanged",
+            "ticksSinceAttack", "accelYaw", "accelPitch"), 32);
+    private static final NeuralSchema AIM_V8 = new NeuralSchema("aim", "aim-tick-v8", java.util.stream.Stream.concat(
+            AIM_V7.channels().stream(), java.util.stream.Stream.of(
+                    "targetYawError", "targetPitchError", "targetYawStep", "targetPitchStep",
+                    "targetGeometryValid")).toList(), 32);
+
+    private AimCapture() { }
+
+    public static NeuralSchema readSchema(String version) {
+        if (NeuralSchemas.AIM.version().equals(version)) return NeuralSchemas.AIM;
+        if (NeuralSchemas.AIM_NANO.version().equals(version)) return NeuralSchemas.AIM_NANO;
+        if (AIM_V8.version().equals(version)) return AIM_V8;
+        if (AIM_V7.version().equals(version)) return AIM_V7;
+        if (AIM_V6.version().equals(version)) return AIM_V6;
+        throw new IllegalArgumentException("Unsupported Aim featureSchema: " + version);
+    }
+
+    /** Only for unversioned archives that predate the current 16-channel layout. */
+    public static NeuralSchema archivedSchema(int width) {
+        if (width == AIM_V8.channels().size()) return AIM_V8;
+        if (width == AIM_V7.channels().size()) return AIM_V7;
+        if (width == AIM_V6.channels().size()) return AIM_V6;
+        throw new IllegalArgumentException("Unsupported archived Aim channel count: " + width);
+    }
+
+    public static NeuralSchema storageSchema(NeuralSchema capture) {
+        return NeuralSchemas.AIM.equals(capture) ? AIM_V8 : capture;
+    }
+
+    /** The caller validates the wire shape before conversion. */
+    public static List<List<Double>> toStorage(NeuralSchema capture, List<List<Double>> channels) {
+        if (!NeuralSchemas.AIM.equals(capture)) return channels;
+        var stored = new ArrayList<>(channels);
+        var yawErrors = new ArrayList<>(channels.get(TARGET_YAW_ERROR));
+        var geometry = new ArrayList<Double>(yawErrors.size());
+        for (int tick = 0; tick < yawErrors.size(); tick++) {
+            boolean missing = yawErrors.get(tick) == UNAVAILABLE_TARGET_YAW;
+            geometry.add(missing ? 0.0 : 1.0);
+            if (missing) yawErrors.set(tick, 0.0);
+        }
+        stored.set(TARGET_YAW_ERROR, yawErrors);
+        stored.add(geometry);
+        return stored;
+    }
+
+    /** Selects rotation and attack channels from the stored format. */
+    public static <T> List<T> withoutLegacyTargetAngles(List<T> channels) {
+        if (channels == null) return null;
+        if (channels.size() == TRACKING_CHANNELS) return channels.subList(0, ROTATION_CHANNELS);
+        if (channels.size() != AIM_V6.channels().size()) return channels;
+        var rotation = new ArrayList<T>(ROTATION_CHANNELS);
+        rotation.addAll(channels.subList(0, 2));
+        rotation.addAll(channels.subList(4, 10));
+        rotation.addAll(channels.subList(12, 16));
+        return rotation;
+    }
+
+    public static boolean validGeometry(double valid, double targetValid, double yawError, double pitchError,
+                                        double yawStep, double pitchStep) {
+        if (valid == 0) return yawError == 0 && pitchError == 0 && yawStep == 0 && pitchStep == 0;
+        return valid == 1 && targetValid >= 0.5
+                && Math.abs(yawError) <= 180 && Math.abs(pitchError) <= 180
+                && Math.abs(yawStep) <= 180 && Math.abs(pitchStep) <= 180;
+    }
+
+    public static String kinematicsError(List<List<Double>> channels) {
+        boolean hasAttack = false;
+        for (int tick = 0; tick < WINDOW_TICKS; tick++) {
+            boolean attack = Math.abs(channels.get(3).get(tick)) <= .1;
+            hasAttack |= attack;
+            double since = channels.get(9).get(tick);
+            if (attack && since != 0) return "attack counter must be zero on attack tick";
+            if (tick == 0) continue; // The first row can carry acceleration from outside the window.
+            float yawDelta = channels.get(0).get(tick).floatValue() - channels.get(0).get(tick - 1).floatValue();
+            float pitchDelta = channels.get(1).get(tick).floatValue() - channels.get(1).get(tick - 1).floatValue();
+            if (Math.abs(channels.get(10).get(tick) - yawDelta) > 1e-4
+                    || Math.abs(channels.get(11).get(tick) - pitchDelta) > 1e-4) {
+                return "acceleration does not match consecutive client ticks";
+            }
+            double expected = attack ? 0 : Math.min(255, channels.get(9).get(tick - 1) + 1);
+            if (since != expected) return "non-consecutive ticks-since-attack";
+        }
+        return hasAttack ? null : "window has no attack tick";
+    }
+}

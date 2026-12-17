@@ -1,0 +1,18 @@
+# Connection used both to download the FloriumAC core and by its SaaS client.
+saas:
+  enabled: true
+  # Keep the URL on a private network.
+  url: "https://ac.florium.net"
+  api-key: "change-me"
+  connect-timeout-ms: 5000
+  request-timeout-ms: 60000
+  # Dataset uploads may include many samples and are persisted synchronously.
+  upload-timeout-ms: 300000
+
+auto-update:
+  # Periodic checks only. The loader checks for the published core at startup.
+  enabled: true
+  # Set to 0 to check only during server startup.
+  check-interval-minutes: 5
+  download-timeout-ms: 30000
+  max-jar-size-mb: 64

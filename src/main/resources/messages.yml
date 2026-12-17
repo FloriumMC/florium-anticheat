@@ -1,0 +1,124 @@
+# DO NOT TOUCH IT
+messages-version: 8
+
+
+# Available globally: %prefix%.
+prefix: ' <b><gradient:#8EF56A:#37D67A:#00C2A8>ꜰᴀᴄ</gradient></b> &8»&r'
+
+# %buffer% is shown as VL, or VL/max when the check has a buffer limit.
+alert: '%prefix% &f%player% &7<hover:show_text:''%message%''>%check%</hover> [%buffer%]'
+# Leave empty to disable
+ml-warn: '%prefix% &fPlayer <#8EF56A>%player% &frotation suspiciously <#8EF56A>%prob%'
+
+alerts-on: '%prefix% &fAlerts &aenabled'
+alerts-off: '%prefix% &fAlerts &cdisabled'
+config-reload: '%prefix% &fConfig reloaded'
+
+dataset-record: '%prefix% &fRec <#8EF56A>%type%&f, player <#8EF56A>%player% &7[%samples%]'
+
+npc-spawned: '%prefix% &aNpc spawned for &f%player% &afor &f%tick% &aticks'
+
+common:
+  player-not-found: '%prefix% &cPlayer not found.'
+  profile-not-initialized: '%prefix% &cPlayer profile is not initialized.'
+
+command:
+  player-only: '%prefix% &cThis command can only be used by a player.'
+  no-permission: '%prefix% &cYou do not have permission.'
+  usage: '%prefix% &eUsage: %usage%'
+  error: '%prefix% &cCould not execute the command. Details were written to the console.'
+  help-header: '%prefix% &fAvailable commands:'
+  help-entry: ' &8» &#8EF56A/%command% %subcommand% &8- &f%description%'
+
+punish:
+  # %player% - punished player name.
+  success: '%prefix% &aPunished %player%.'
+
+monitor:
+  enabled: '%prefix% &fML monitor &#8EF56Aenabled&7.'
+  disabled: '%prefix% &fML monitor &cdisabled.'
+
+info:
+  separator: ''
+  header: '<white>Info about <white>%player%'
+  ping: '<white>Ping (ms): %ping%'
+  jitter: '<white>Jitter (ms): %jitter%'
+  sensitivity: '<white>Sensitivity: %sensitivity%'
+  vl: '<white>VL: %vl%'
+
+stats:
+  header: '&c&l%name% &9Statistics'
+  banned: '&4Banned in the last hour&f: &e%count%'
+  average-bans: '&4Average bans per minute&f: &e%count%'
+  blocked: '&4Blocked hits in the last hour&f: &e%count%'
+  average-blocked: '&4Average blocked hits per minute&f: &e%count%'
+
+manual:
+  delete-server-usage: '%prefix% &cUsage: /%command% manual delete-server <server>
+    [confirm]'
+  invalid-page: '%prefix% &cPage must be a positive number.'
+
+saas:
+  error: '%prefix% &cSaaS: %error%'
+
+dataset:
+  invalid-mode: '%prefix% &cMode must be legit, cheat, or off.'
+  invalid-check: '%prefix% &cUnknown neural check. Available checks are %checks%.'
+  applied-all: '%prefix% &aMode %mode% for %check% applied to %count% players.'
+  started: '%prefix% &aRecording %mode% for %check% enabled for %player%.'
+  stopped: '%prefix% &eRecording for %check% stopped for %player%.'
+  upload-accepted: '%prefix% &aDataset for %player% saved: %accepted%/%submitted% windows (rejected: %rejected%).%reasons%'
+  upload-pending: '%prefix% &eDataset for %player% pending SaaS review: %accepted%/%submitted% windows (rejected: %rejected%).%reasons%'
+  upload-discarded: '%prefix% &eDataset for %player% discarded by SaaS: %rejected%/%submitted% windows rejected.%reasons%'
+  upload-failed: '%prefix% &cDataset upload failed for %player%. Retained for retry. &7%error%'
+  status: '&eSaaS dataset: &aLEGIT %legit%&e, &cCHEAT %cheat% &7(total %total%; sessions
+    %legit_sessions%/%cheat_sessions%; players %legit_players%/%cheat_players%).'
+  recording-count: '&7Players currently being recorded for Aim: %count%.'
+  remove-usage: '%prefix% &e/%command% dataset remove <player> [confirm]'
+  remove-session-usage: '%prefix% &e/%command% dataset remove-session <id> [confirm]'
+  quarantine-player: '%prefix% &eMoving the player''s dataset to quarantine...'
+  search-player: '%prefix% &eSearching for the player''s dataset on SaaS...'
+  quarantine-session: '%prefix% &eMoving the session to SaaS quarantine...'
+  search-session: '%prefix% &eSearching for the session on SaaS...'
+  invalid-model: '%prefix% &cModel index must be a number.'
+
+restore:
+  invalid-mode: '%prefix% &cMode must be cheat or legit.'
+  invalid-component: '%prefix% &cUnknown neural check. Available: %components%'
+  uploaded: '%prefix% &aRestored %mode% samples for %player%: %accepted%/%submitted%
+    accepted (rejected: %rejected%).'
+  pending-review: '%prefix% &eRestored %mode% samples for %player%: %accepted%/%submitted%
+    pending SaaS review (rejected: %rejected%).'
+
+train:
+  invalid-number: '%prefix% &cEpoch count must be an integer or auto.'
+  invalid-epochs: '%prefix% &cEpoch count must be between 1 and 2000, or auto.'
+  recording-active: '%prefix% &cStop dataset recording before training. Players currently
+    being recorded: %count%.'
+  flushing: '%prefix% &eFinishing dataset upload before training...'
+  pending-review: New recordings are pending SaaS review and are not included in training
+    yet
+  uploaded: '%prefix% &aUploaded before training: %accepted%/%submitted% windows (rejected:
+    %rejected%).'
+  status-active: '%prefix% &eSaaS training: %stage%, model #%model% %model_name%,
+    epochs %progress%. %message%'
+  status-idle: '%prefix% &aSaaS training: %stage%, model #%model% %model_name%, epochs
+    %progress%. %message%'
+
+crash: '%prefix% &f%crash% &7started for &f%player%'
+crash-settings:
+  type-not-found: '%prefix% &cCrash type &f%type% &cwas not found.'
+  available-types: '%prefix% &7Available types: &f%types%'
+  argument-error: '%prefix% &c%error%'
+  error: '%prefix% &cCould not execute the crash command. Details were written to
+    the console.'
+
+sos:
+  player: "%prefix% &aYour spectate request sent to moderators."
+  alert: "%prefix% &f%player% &7<click:run_command:/fac spec %player%><hover:show_text:'Click to spectate'>asks for spectate to him.</hover></click>"
+
+spec:
+  start: "%prefix% &7Spectating &f%player%&7..."
+  stop: "%prefix% &7Spectate mode &cdisabled"
+  left: "%prefix% &cSpectate target left from server."
+  self-spec: "%prefix% &cCannot spectate to yourself"

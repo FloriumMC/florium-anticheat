@@ -1,0 +1,27 @@
+name: FloriumAC
+version: '2.0'
+api-version: '1.16'
+author: aloweeed
+description: "FloriumAC plugin loader"
+main: dev.florium.anticheat.Loader
+folia-supported: true
+softdepend:
+  - ProtocolSupport
+  - ViaVersion
+  - ViaBackwards
+  - ViaRewind
+  - Geyser-Spigot
+commands:
+  floriumac:
+    description: "Manage FloriumAC checks, alerts and recordings"
+    usage: "/floriumac"
+    aliases: [ florac, fac ]
+permissions:
+  florium.admin:
+    description: "Access to FloriumAC administrative commands and alerts; exempts from console punishment commands"
+    default: op
+    children:
+      florium.manual: true
+  florium.manual:
+    description: "Access to the manual dataset review queue"
+    default: op

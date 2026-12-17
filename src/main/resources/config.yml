@@ -1,0 +1,85 @@
+# DO NOT TOUCH IT
+config-version: 9
+
+# Standard moderation commands take %player% followed by an optional reason.
+web-commands: [kick, ban, tempban, mute, tempmute, warn]
+# Exact console lines the website may use. Only the built-in shame ban rule accepts a free reason.
+# Templates are visible to server managers. Never put secrets here.
+web-command-templates:
+  - 'shame ban %player% {reason}'
+  # - 'myplugin punish server %player% %check%'
+
+# /fac punish
+banCommand: "ban %player% 1d Unfair advantage"
+
+# punish animation
+punishEffect: true
+
+# make florium work in test mode
+# disables punishments
+# disables auto fake player spawn
+test: false
+
+# PvP replays are kept only on this game server until a moderator selects
+# LEGIT or CHEAT in /fac manual. SKIP leaves the replay in the local queue.
+manual:
+  enabled: true
+  # Pending and reviewed local replays are deleted 48 hours after creation.
+  # Cleanup runs asynchronously every 10 minutes.
+  local-retention-days: 2
+  pre-roll-ms: 2000
+  idle-timeout-ms: 5000
+  max-duration-ms: 30000
+  min-attacks: 2
+  max-frames: 600
+  max-samples: 64
+  max-pending: 500
+
+proxy:
+  enabled: true # should we send alerts to all proxy servers
+  server-name: "rename-it" # proxy server name what should be shown in alert
+  proxy-alert: "%prefix% &8[%server%] &7- <white>%player% &8[%info%]"
+
+packet-flow:
+  health:
+    type: 1 # -1 - disabled, 0 - set to provided value, 1 - randomize
+    value: 0
+  dropped-item:
+    type: 1 # -1 - disabled, 0/1 - hide name and lore; preserve visual item data
+  inventory:
+    type: 0  # -1 - disabled, 0 - hide name and lore, randomize durability; preserve other visual data
+  tab-complete: # add fake anti-cheats to tab complete (https://github.com/CCBlueX/LiquidBounce/blob/nextgen/src/main/kotlin/net/ccbluex/liquidbounce/features/module/modules/exploit/ModulePlugins.kt)
+    # NOTE: this flow will be works only for players WITHOUT florium.personal permission (admins really don't need it)
+    type: 1 # -1 - disabled, 0 - custom list, 1 - auto
+    hide-florium: true # should we hide florium from default player?
+    # list: [] # <- empty
+    list: # you need to add fakes strictly in PLUGIN:COMMAND format (https://github.com/CCBlueX/LiquidBounce/blob/8e06ae8ae75fc70f1118e9a89dcaf16c60520456/src/main/kotlin/net/ccbluex/liquidbounce/utils/client/ServerObserver.kt#L170)
+      - "nocheatplus:ncp"
+      - "grimac:grim"
+      - "aac:aac"
+      - "intave:intave"
+      - "horizon:horizon"
+      - "vulcan:vulcan"
+      - "Vulcan:vulcan"
+      - "spartan:spartan"
+      - "kauri:kauri"
+      - "anticheatreloaded:acr"
+      - "matrix:matrix"
+      - "themis:themis"
+      - "negativity:negativity"
+# send alerts to discord
+discord:
+  url: "WEBHOOK_URL" # your url
+
+# enables all messages smallcaps
+smallcaps: false
+
+# enables /sos command, !spec, !спек and others settings about "reports"
+sos:
+  enabled: true # set to false to disable this feature
+  enable_command: true
+  trigger_messages: # provide strings without any prefixes, just raw text
+    - "спек"
+    - "spec"
+    - "софт"
+    - "cheat"
