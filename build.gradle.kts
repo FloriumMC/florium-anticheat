@@ -59,30 +59,7 @@ dependencies {
     add(packetCompat.implementationConfigurationName, "org.ow2.asm:asm-tree:9.8")
 }
 
-val prepareLegacyPacketWrapper = tasks.register<JavaExec>("prepareLegacyPacketWrapper") {
-    group = "build"
-    description = "Adds legacy Adventure JSON encoding hooks to PacketEvents"
-    classpath = packetCompat.runtimeClasspath
-    mainClass.set("floriumac.compat.PacketEventsCompatibilityPatcher")
-    val packetEventsApi = configurations.runtimeClasspath.get().filter {
-        it.name.startsWith("packetevents-api-")
-    }
-    val packetEventsSpigot = configurations.runtimeClasspath.get().filter {
-        it.name.startsWith("packetevents-spigot-")
-    }
-    val output = layout.buildDirectory.dir("packet-compat/classes")
-    inputs.files(packetEventsApi)
-    inputs.files(packetEventsSpigot)
-    outputs.dir(output)
-    doFirst {
-        args(packetEventsApi.singleFile.absolutePath, output.get().asFile.absolutePath,
-            packetEventsSpigot.singleFile.absolutePath)
-    }
-}
-
 tasks.shadowJar {
-    // Project files are visited before dependency JARs, so this vendor override wins.
-    from(prepareLegacyPacketWrapper.map { it.outputs.files.singleFile })
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     archiveFileName.set("floriumac-core.jar")
     relocate("com.github.retrooper", "floriumac.shade.com_packetevents")

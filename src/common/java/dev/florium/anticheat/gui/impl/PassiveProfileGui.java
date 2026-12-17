@@ -315,11 +315,14 @@ public final class PassiveProfileGui extends AbstractGui {
             processing = true;
             viewer.sendMessage(wrapColors("&7Submitting this window to the shared SaaS dataset as " + label + "&7..."));
             SaasClient.labelPassiveWindow(entry, cheat, SaasClient.DatasetActor.of(viewer))
-                    .thenCompose(result -> PassiveProfileArchive.rememberLabel(entry, cheat).thenApply(ignored -> result))
-                    .whenComplete(onViewer(viewer, (result, failure) -> {
+                    .thenCompose(result -> result.has("pendingReview") && result.get("pendingReview").getAsBoolean()
+                            ? CompletableFuture.completedFuture(true)
+                            : PassiveProfileArchive.rememberLabel(entry, cheat).thenApply(ignored -> false))
+                    .whenComplete(onViewer(viewer, (pending, failure) -> {
                         processing = false;
                         if (!canView(viewer, mode)) return;
                         if (failure != null) error(viewer, failure);
+                        else if (pending) viewer.sendMessage(wrapColors("&e" + label + " &esent for review"));
                         else {
                             currentLabel = cheat;
                             showLabelControls(inventory);
