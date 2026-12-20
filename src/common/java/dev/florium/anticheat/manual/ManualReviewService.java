@@ -76,7 +76,7 @@ public final class ManualReviewService {
         ioExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(
                     runnable,
-                    "Sentryl-Manual-Replay-IO"
+                    "Florium-Manual-Replay-IO"
             );
             thread.setDaemon(true);
             return thread;

@@ -19,6 +19,7 @@ import dev.florium.anticheat.services.AnimatedPunishService.Reason;
 import dev.florium.anticheat.services.AnimatedPunishService;
 import dev.florium.anticheat.services.PlayerSyncState;
 import dev.florium.anticheat.services.punishing.IPunishAnimator;
+import dev.florium.anticheat.society.Society;
 import dev.florium.anticheat.utils.MessageUtils;
 import lombok.Data;
 import lombok.Getter;
@@ -87,6 +88,10 @@ public final class PlayerProfile {
     public String lastKnownVersion = "unknown";
 
     @Getter
+//    private final Society society = new Society(this);
+    private final Society society = null; // todo...
+
+    @Getter
     private final CWorld cWorld = new CWorld(this);
 
     public void processDamageCut() {
@@ -143,6 +148,7 @@ public final class PlayerProfile {
     }
 
     public void run(Object handler) {
+        if (this.society != null) this.society.event(handler);
         CheckEvents.dispatch(handler, checks);
     }
 

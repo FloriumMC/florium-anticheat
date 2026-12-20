@@ -297,15 +297,10 @@ public final class CrystalMLCheck extends NeuralCheck {
 
         if (windowAttacks > 0) {
             var input = CrystalInputFrame.window(values);
-            boolean recording = NeuralRecording.recording(playerId, detector());
             try {
-                captureWindow(input, recording);
+                captureWindow(input, player);
             } finally {
                 clearWindow();
-            }
-            if (!recording && player.getPing() <= 500) {
-                queuePrediction(input, (modelId, result) ->
-                        publishProbability(modelId, result.probability(), result.threshold()));
             }
         } else {
             clearWindow();
@@ -329,25 +324,31 @@ public final class CrystalMLCheck extends NeuralCheck {
                 snapshot(target, false, false, false)));
     }
 
-    private void publishProbability(String modelId, double probability, double threshold) {
-        if (score(modelId, probability, threshold, true)) {
-            alert("probability=" + Math.round(probability * 100) + "%", 1);
+    private void captureWindow(NeuralWindow input, Player player) {
+        if (NeuralRecording.recording(playerId, detector())) {
+            NeuralRecording.capture(playerId, input, snapshotReplay(input));
+            return;
         }
+        rememberWindow(input);
+        if (player.getPing() > 500) return;
+
+        ManualReplay replay = snapshotReplay(input);
+        queuePrediction(input, (modelId, result) -> {
+            if (applyPrediction(modelId, result)) {
+                var prediction = new ManualReplay.Prediction(1, result.probability(),
+                        result.probability(), result.threshold());
+                ManualReviewService.captureDetectorReplay(replay.withPrediction(prediction));
+            }
+        });
     }
 
-    private void captureWindow(NeuralWindow input, boolean recording) {
+    private ManualReplay snapshotReplay(NeuralWindow input) {
         long offset = frames.getLast().offsetMillis();
-        ManualReplay replay = new ManualReplay(
+        return new ManualReplay(
                 ManualReplay.CURRENT_SCHEMA_VERSION, UUID.randomUUID(), playerId, playerName,
                 replayTarget, "Crystal", capturedAt, capturedAt + offset, worldName,
                 List.copyOf(frames), List.copyOf(actions), List.of(input.archivedChannels(NeuralSchemas.CRYSTAL)),
                 ManualReplay.Prediction.empty(), ManualReplay.InventorySnapshot.empty(), "crystal");
-        if (recording) {
-            NeuralRecording.capture(playerId, input, replay);
-        } else {
-            rememberWindow(input);
-            ManualReviewService.captureDetectorReplay(replay);
-        }
     }
 
     private static ManualReplay.Snapshot snapshot(

@@ -27,7 +27,7 @@ public final class ActionBarPackets {
     }
 
     public static void send(Player player, Component message) {
-        var manager = PacketEvents.getAPI().getPlayerManager();
-        manager.sendPacket(player, create(manager.getUser(player).getPacketVersion(), message));
+        var user = PacketEvents.getAPI().getPlayerManager().getUser(player);
+        if (user != null) user.sendPacket(create(user.getPacketVersion(), message));
     }
 }

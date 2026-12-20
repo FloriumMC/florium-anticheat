@@ -18,13 +18,13 @@ import java.io.DataOutputStream;
 
 public class ProxyAlertService implements PluginMessageListener {
     String CHANNEL = "BungeeCord";
-    String SENTRYL_CHANNEL = FloriumAC.name + "-proxy";
+    String FLORIUM_CHANNEL = FloriumAC.name + "-proxy";
     public void alertProxy(PlayerProfile profile, String message) {
         try {
             ByteArrayDataOutput out = ByteStreams.newDataOutput();
             out.writeUTF("Forward");
             out.writeUTF("ALL");
-            out.writeUTF(SENTRYL_CHANNEL);
+            out.writeUTF(FLORIUM_CHANNEL);
 
             ByteArrayOutputStream msgbytes = new ByteArrayOutputStream();
             DataOutputStream msgout = new DataOutputStream(msgbytes);
@@ -48,7 +48,7 @@ public class ProxyAlertService implements PluginMessageListener {
         try {
             ByteArrayDataInput in = ByteStreams.newDataInput(message);
             String subchannel = in.readUTF();
-            if (subchannel.equals(SENTRYL_CHANNEL)) {
+            if (subchannel.equals(FLORIUM_CHANNEL)) {
                 short len = in.readShort();
                 byte[] msgbytes = new byte[len];
                 in.readFully(msgbytes);

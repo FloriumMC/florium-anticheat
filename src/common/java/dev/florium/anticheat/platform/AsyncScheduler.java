@@ -26,7 +26,7 @@ public final class AsyncScheduler {
         if (scheduler == null || scheduler.isShutdown() || scheduler.isTerminated()) {
             ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors())),
                     new ThreadFactoryBuilder()
-                            .setNameFormat("Sentryl Thread %d")
+                            .setNameFormat("Florium Thread %d")
                             .setDaemon(true)
                             .build());
             executor.setRemoveOnCancelPolicy(true);
@@ -43,8 +43,8 @@ public final class AsyncScheduler {
         scheduler = null;
         currentScheduler.shutdownNow();
         try {
-            if (!currentScheduler.awaitTermination(3, TimeUnit.SECONDS)) {
-                log.warning("Sentryl asynchronous tasks did not stop within 3 seconds");
+            if (!currentScheduler.awaitTermination(2, TimeUnit.SECONDS)) {
+                log.warning("Florium asynchronous tasks did not stop within 2 seconds");
             }
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
@@ -54,7 +54,7 @@ public final class AsyncScheduler {
     private static ScheduledExecutorService requireScheduler() {
         ScheduledExecutorService currentScheduler = scheduler;
         if (currentScheduler == null || currentScheduler.isShutdown()) {
-            throw new RejectedExecutionException("Sentryl asynchronous scheduler is not running");
+            throw new RejectedExecutionException("Florium asynchronous scheduler is not running");
         }
         return currentScheduler;
     }

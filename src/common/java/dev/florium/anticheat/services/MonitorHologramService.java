@@ -13,6 +13,7 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSe
 import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.geometry.MathUtil;
 import dev.florium.anticheat.network.packets.PacketEntityPackets;
+import dev.florium.anticheat.platform.PlatformScheduler;
 import dev.florium.anticheat.platform.VersionUtil;
 import dev.florium.anticheat.player.PlayerProfile;
 import dev.florium.anticheat.player.Players;
@@ -20,11 +21,9 @@ import dev.florium.anticheat.utils.MessageUtils;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitTask;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -53,7 +52,7 @@ public final class MonitorHologramService {
         Monitor monitor = new Monitor(viewer);
         MONITORS.put(viewer.getUniqueId(), monitor);
         monitor.update();
-        monitor.task = Bukkit.getScheduler().runTaskTimerAsynchronously(FloriumAC.getInstance(), monitor::update, UPDATE_INTERVAL, UPDATE_INTERVAL);
+        monitor.task = PlatformScheduler.repeatAsync(FloriumAC.getInstance(), monitor::update, UPDATE_INTERVAL, UPDATE_INTERVAL);
         return true;
     }
 
@@ -120,7 +119,7 @@ public final class MonitorHologramService {
         private final Map<Integer, Hologram> holograms = new ConcurrentHashMap<>();
         // Packet callbacks only publish reset requests. Spawn/remove remain owned by update/close.
         private final Set<Integer> pendingResets = ConcurrentHashMap.newKeySet();
-        private BukkitTask task;
+        private PlatformScheduler.Task task;
         private UUID worldId;
 
         private Monitor(Player viewer) {
@@ -316,7 +315,10 @@ public final class MonitorHologramService {
         }
 
         private synchronized void close() {
-            if (task != null) task.cancel();
+            if (task != null) {
+                task.cancel();
+                task = null;
+            }
             destroyAll();
         }
 

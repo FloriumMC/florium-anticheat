@@ -27,6 +27,15 @@ public final class ConfigCache {
     public static boolean SOS_COMMAND;
     public static List<String> SOS_TRIGGERS;
 
+    // Cached packet-flow settings: read from Netty threads on every outgoing packet.
+    public static volatile int PACKET_FLOW_HEALTH_TYPE = -1;
+    public static volatile float PACKET_FLOW_HEALTH_VALUE = 20.0F;
+    public static volatile int PACKET_FLOW_DROPPED_ITEM_TYPE = -1;
+    public static volatile int PACKET_FLOW_INVENTORY_TYPE = -1;
+    public static volatile int PACKET_FLOW_TAB_COMPLETE_TYPE = -1;
+    public static volatile boolean PACKET_FLOW_TAB_COMPLETE_HIDE_FLORIUM = true;
+    public static volatile List<String> PACKET_FLOW_TAB_COMPLETE_LIST = List.of();
+
     public static void loadConfig() {
         var config = FloriumAC.getInstance().getConfig();
         VL_LIMIT = config.getDouble("vlLimit", 100);
@@ -50,9 +59,13 @@ public final class ConfigCache {
         DiscordWebhook.BASE = DISCORD_URL;
 
         SMALL_CAPS = config.getBoolean("smallcaps", false);
-    }
 
-    public static Object packetFlow(String path) {
-        return FloriumAC.getInstance().getConfig().get("packet-flow." + path);
+        PACKET_FLOW_HEALTH_TYPE = config.getInt("packet-flow.health.type", -1);
+        PACKET_FLOW_HEALTH_VALUE = (float) config.getDouble("packet-flow.health.value", 20.0);
+        PACKET_FLOW_DROPPED_ITEM_TYPE = config.getInt("packet-flow.dropped-item.type", -1);
+        PACKET_FLOW_INVENTORY_TYPE = config.getInt("packet-flow.inventory.type", -1);
+        PACKET_FLOW_TAB_COMPLETE_TYPE = config.getInt("packet-flow.tab-complete.type", -1);
+        PACKET_FLOW_TAB_COMPLETE_HIDE_FLORIUM = config.getBoolean("packet-flow.tab-complete.hide-florium", true);
+        PACKET_FLOW_TAB_COMPLETE_LIST = List.copyOf(config.getStringList("packet-flow.tab-complete.list"));
     }
 }

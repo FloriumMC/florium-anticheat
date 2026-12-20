@@ -88,7 +88,7 @@ public final class PlatformScheduler {
     private static Runnable guarded(Runnable action) {
         return () -> {
             try { action.run(); }
-            catch (Throwable failure) { Bukkit.getLogger().log(java.util.logging.Level.SEVERE, "Sentryl scheduled task failed", failure); }
+            catch (Throwable failure) { Bukkit.getLogger().log(java.util.logging.Level.SEVERE, "Florium scheduled task failed", failure); }
         };
     }
 }

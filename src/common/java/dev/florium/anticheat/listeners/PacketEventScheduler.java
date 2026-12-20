@@ -21,6 +21,7 @@ public final class PacketEventScheduler {
 
     public static synchronized void start() {
         stopping = false;
+        dev.florium.anticheat.platform.ModernPlatformScheduler.start();
     }
 
     public static void retire(UUID playerId) {

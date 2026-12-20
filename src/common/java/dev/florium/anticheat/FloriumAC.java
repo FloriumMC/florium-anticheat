@@ -32,6 +32,7 @@ import dev.florium.anticheat.utils.MessageUtils;
 import dev.florium.anticheat.utils.config.Translation;
 import io.github.retrooper.packetevents.factory.spigot.SpigotPacketEventsBuilder;
 import io.github.retrooper.packetevents.util.SpigotReflectionUtil;
+import dev.florium.anticheat.network.PlayerChannels;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.command.PluginCommand;
@@ -105,8 +106,8 @@ public class FloriumAC implements Bootstraper {
         if (!new java.io.File(plugin.getDataFolder(), "saas.yml").exists()) {
             plugin.saveResource("saas.yml", false);
         }
-        restoreOnlinePacketUsers();
         PacketEvents.getAPI().init();
+        restoreOnlinePacketUsers();
         dev.florium.anticheat.network.NetworkDiagnostics.start(plugin);
         AsyncScheduler.init();
         resetRuntimeStatistics();
@@ -253,8 +254,17 @@ public class FloriumAC implements Bootstraper {
     }
 
     private void restoreOnlinePacketUsers() {
+        var protocol = PacketEvents.getAPI().getProtocolManager();
         for (Player player : Bukkit.getOnlinePlayers()) {
-            Object channel = SpigotReflectionUtil.getChannel(player);
+            Object raw;
+            try {
+                raw = SpigotReflectionUtil.getChannel(player);
+            } catch (RuntimeException failure) {
+                instance.getLogger().log(java.util.logging.Level.WARNING,
+                        "Could not resolve PacketEvents channel for " + player.getName(), failure);
+                continue;
+            }
+            var channel = PlayerChannels.active(raw);
             if (channel == null) {
                 instance.getLogger().warning("Could not restore PacketEvents channel for " + player.getName());
                 continue;
@@ -263,15 +273,48 @@ public class FloriumAC implements Bootstraper {
                     dev.florium.anticheat.compat.common.ServerCompatibility.get().supportsSimulation()
                             ? player.getProtocolVersion()
                             : PacketEvents.getAPI().getServerManager().getVersion().getProtocolVersion());
-            User user = new User(
-                    channel,
-                    ConnectionState.PLAY,
-                    clientVersion,
-                    new UserProfile(player.getUniqueId(), player.getName()));
-            user.setEntityId(player.getEntityId());
-            PacketEvents.getAPI().getProtocolManager().setUser(channel, user);
-            PacketEvents.getAPI().getProtocolManager().setChannel(player.getUniqueId(), channel);
+            Runnable restore = () -> restoreOnlinePacketUser(protocol, player, channel, clientVersion);
+            if (channel.eventLoop().inEventLoop()) restore.run();
+            else channel.eventLoop().execute(restore);
         }
+    }
+
+    /**
+     * Runs after PacketEvents injected the channel (queued behind its own event-loop task),
+     * so the stock late-injection user (null UUID) or a stale user from a previous load is
+     * replaced without skipping handler injection.
+     */
+    private void restoreOnlinePacketUser(
+            com.github.retrooper.packetevents.manager.protocol.ProtocolManager protocol,
+            Player player,
+            io.netty.channel.Channel channel,
+            ClientVersion clientVersion) {
+        if (!channel.isActive()) return;
+        User existing = protocol.getUser(channel);
+        if (existing != null
+                && player.getUniqueId().equals(existing.getUUID())
+                && existing.getChannel() == channel) {
+            existing.setClientVersion(clientVersion);
+            existing.setEntityId(player.getEntityId());
+            protocol.setUser(channel, existing);
+            protocol.setChannel(player.getUniqueId(), channel);
+            return;
+        }
+        if (existing == null) {
+            // PacketEvents skipped handler injection for this channel (it is no longer in the
+            // network-manager list). A user without encoder/decoder handlers cannot track packets.
+            instance.getLogger().warning("PacketEvents user missing for online player "
+                    + player.getName() + "; packet tracking skipped");
+            return;
+        }
+        User user = new User(
+                channel,
+                ConnectionState.PLAY,
+                clientVersion,
+                new UserProfile(player.getUniqueId(), player.getName()));
+        user.setEntityId(player.getEntityId());
+        protocol.setUser(channel, user);
+        protocol.setChannel(player.getUniqueId(), channel);
     }
 
     private void terminatePacketEvents() {

@@ -52,7 +52,6 @@ import dev.florium.anticheat.services.PlayerSyncState.CombatSnapshot;
 import dev.florium.anticheat.services.PlayerSyncState;
 import dev.florium.anticheat.utils.MessageUtils;
 import dev.florium.anticheat.utils.config.Translation;
-import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
@@ -101,6 +100,18 @@ public final class NetworkPacketListener implements PacketListener {
         if (player == null) return;
         long receivedAt = System.currentTimeMillis();
         int readerIndex = ByteBufHelper.readerIndex(event.getByteBuf());
+        try {
+            handleReceive(event, player, receivedAt, readerIndex);
+        } catch (RuntimeException failure) {
+            // Any exception escaping a wrapper read on the Netty thread is treated by
+            // PacketEvents as a protocol error and kicks the player ("Invalid packet").
+            // Drop our inspection of this packet and let the original buffer through.
+            ByteBufHelper.readerIndex(event.getByteBuf(), readerIndex);
+            NetworkDiagnostics.failure(player, "receive " + event.getPacketType() + " failed", failure);
+        }
+    }
+
+    private void handleReceive(PacketReceiveEvent event, Player player, long receivedAt, int readerIndex) {
         if (cancelSos(event)) {
             event.setCancelled(true);
             PlatformScheduler.runEntity(FloriumAC.getInstance(), player, () -> sosAlert(player));
@@ -150,30 +161,35 @@ public final class NetworkPacketListener implements PacketListener {
     private void processIncoming(PacketReceiveEvent event, PlayerProfile profile, long receivedAt, CapturedUse use) {
         int readerIndex = ByteBufHelper.readerIndex(event.getByteBuf());
         var type = event.getPacketType();
-        if (use != null) {
-            dispatchUse(event, profile, use);
-        } else if (type == PacketType.Play.Client.ENTITY_ACTION) {
-            handleAction(event, profile);
-        } else if (type == PacketType.Play.Client.USE_ITEM || type == PacketType.Play.Client.PLAYER_DIGGING
-                || type == PacketType.Play.Client.HELD_ITEM_CHANGE) {
-            if (profile.getMovementCheckRunner().active()) trackItemUse(event, profile);
-        } else if (type == PacketType.Play.Client.CLIENT_TICK_END) {
-            if (profile.getMovementCheckRunner().active() && hasTickEnd(event)) {
-                profile.getMovementCheckRunner().tickEnd(event.getUser().getClientVersion());
+        try {
+            if (use != null) {
+                dispatchUse(event, profile, use);
+            } else if (type == PacketType.Play.Client.ENTITY_ACTION) {
+                handleAction(event, profile);
+            } else if (type == PacketType.Play.Client.USE_ITEM || type == PacketType.Play.Client.PLAYER_DIGGING
+                    || type == PacketType.Play.Client.HELD_ITEM_CHANGE) {
+                if (profile.getMovementCheckRunner().active()) trackItemUse(event, profile);
+            } else if (type == PacketType.Play.Client.CLIENT_TICK_END) {
+                if (profile.getMovementCheckRunner().active() && hasTickEnd(event)) {
+                    profile.getMovementCheckRunner().tickEnd(event.getUser().getClientVersion());
+                }
+            } else if (type == PacketType.Play.Client.PLAYER_INPUT) {
+                var input = new WrapperPlayClientPlayerInput(event);
+                profile.getMovementInputState().updateInput(input.isForward(), input.isBackward(), input.isLeft(),
+                        input.isRight(), input.isJump(), input.isShift(), input.isSprint());
+                profile.setSneaking(input.isShift());
+            } else if (type == PacketType.Play.Client.PLAYER_ABILITIES) {
+                profile.getMovementInputState().updateClientFlying(new WrapperPlayClientPlayerAbilities(event).isFlying());
+            } else if (WrapperPlayClientPlayerFlying.isFlying(type)) {
+                handleMovement(event, profile, receivedAt);
             }
-        } else if (type == PacketType.Play.Client.PLAYER_INPUT) {
-            var input = new WrapperPlayClientPlayerInput(event);
-            profile.getMovementInputState().updateInput(input.isForward(), input.isBackward(), input.isLeft(),
-                    input.isRight(), input.isJump(), input.isShift(), input.isSprint());
-            profile.setSneaking(input.isShift());
-        } else if (type == PacketType.Play.Client.PLAYER_ABILITIES) {
-            profile.getMovementInputState().updateClientFlying(new WrapperPlayClientPlayerAbilities(event).isFlying());
-        } else if (WrapperPlayClientPlayerFlying.isFlying(type)) {
-            handleMovement(event, profile, receivedAt);
-        }
-        if (!event.isCancelled()) {
+            if (!event.isCancelled()) {
+                ByteBufHelper.readerIndex(event.getByteBuf(), readerIndex);
+                profile.run(event);
+            }
+        } catch (RuntimeException failure) {
             ByteBufHelper.readerIndex(event.getByteBuf(), readerIndex);
-            profile.run(event);
+            NetworkDiagnostics.failure(profile.getPlayer(), "process " + type + " failed", failure);
         }
     }
 
@@ -208,26 +224,33 @@ public final class NetworkPacketListener implements PacketListener {
         if (event.getConnectionState() != ConnectionState.PLAY) return;
 
         int readerIndex = ByteBufHelper.readerIndex(event.getByteBuf());
-        maskOutgoing(event);
         Player player = event.getPlayer();
-        if (player == null) return;
-        PlayerProfile profile = Players.getProfile(player);
-        if (profile == null) return;
-        if (requiresPlayerThread(event.getPacketType())) {
-            if (PlatformScheduler.isOwned(player)) {
-                processOutgoing(event, profile);
-            } else {
-                PacketSendEvent copy = event.clone();
-                PacketEventScheduler.runEntity(FloriumAC.getInstance(), player, copy, () -> {
-                    if (profile.isOnline() && profile.getPlayer() == player) {
-                        processOutgoing(copy, profile);
-                    }
-                });
+        try {
+            maskOutgoing(event);
+            if (player == null) return;
+            PlayerProfile profile = Players.getProfile(player);
+            if (profile == null) return;
+            if (requiresPlayerThread(event.getPacketType())) {
+                if (PlatformScheduler.isOwned(player)) {
+                    processOutgoing(event, profile);
+                } else {
+                    PacketSendEvent copy = event.clone();
+                    PacketEventScheduler.runEntity(FloriumAC.getInstance(), player, copy, () -> {
+                        if (profile.isOnline() && profile.getPlayer() == player) {
+                            processOutgoing(copy, profile);
+                        }
+                    });
+                }
             }
-        }
-        if (!event.isCancelled()) {
+            if (!event.isCancelled()) {
+                ByteBufHelper.readerIndex(event.getByteBuf(), readerIndex);
+                trackOutgoing(event, player, profile);
+            }
+        } catch (RuntimeException failure) {
+            // Same rule as inbound: never let our wrapper inspection escape into
+            // PacketEvents' encoder, which would disconnect the player as "Invalid packet".
             ByteBufHelper.readerIndex(event.getByteBuf(), readerIndex);
-            trackOutgoing(event, player, profile);
+            NetworkDiagnostics.failure(player, "send " + event.getPacketType() + " failed", failure);
         }
     }
 
@@ -738,14 +761,16 @@ public final class NetworkPacketListener implements PacketListener {
     }
 
     private void maskMetadata(PacketSendEvent event) {
-        int healthMode = configInt("health.type", -1);
-        int itemMode = configInt("dropped-item.type", -1);
+        int healthMode = ConfigCache.PACKET_FLOW_HEALTH_TYPE;
+        int itemMode = ConfigCache.PACKET_FLOW_DROPPED_ITEM_TYPE;
         if (healthMode == -1 && itemMode == -1) return;
         if (!(event.getPlayer() instanceof Player viewer)) return;
 
         var packet = new WrapperPlayServerEntityMetadata(event);
         if (viewer.getEntityId() == packet.getEntityId()) return;
-        Entity entity = SpigotConversionUtil.getEntityById(viewer.getWorld(), packet.getEntityId());
+        // Lock-free entity lookup: this runs on Netty threads, where SpigotConversionUtil
+        // walks Bukkit worlds and reflects into CraftWorld/Level.
+        Entity entity = EntityCache.get(packet.getEntityId());
         boolean hideHealth = entity instanceof Player && healthMode >= 0;
         boolean hideItem = entity instanceof org.bukkit.entity.Item && (itemMode == 0 || itemMode == 1);
         if (!hideHealth && !hideItem) return;
@@ -768,30 +793,37 @@ public final class NetworkPacketListener implements PacketListener {
     }
 
     private void maskEquipment(PacketSendEvent event) {
-        if (configInt("inventory.type", -1) == -1) return;
+        if (ConfigCache.PACKET_FLOW_INVENTORY_TYPE == -1) return;
         var packet = new WrapperPlayServerEntityEquipment(event);
         if (event.getPlayer() instanceof Player viewer && viewer.getEntityId() == packet.getEntityId()) return;
 
         List<Equipment> slots = packet.getEquipment();
+        boolean changed = false;
         for (Equipment slot : slots) {
-            slot.setItem(maskItem(slot.getItem(), true));
+            ItemStack origin = slot.getItem();
+            ItemStack masked = maskItem(origin, true);
+            if (masked != origin) {
+                slot.setItem(masked);
+                changed = true;
+            }
         }
+        if (!changed) return;
         packet.setEquipment(slots);
         event.markForReEncode(true);
     }
 
     private void maskSuggestions(PacketSendEvent event) {
-        int mode = configInt("tab-complete.type", -1);
+        int mode = ConfigCache.PACKET_FLOW_TAB_COMPLETE_TYPE;
         if (mode == -1 || event.getPlayer() == null) return;
         var packet = new WrapperPlayServerTabComplete(event);
         if (packet.getCommandRange().isPresent() && packet.getCommandRange().get().getEnd() > 1) return;
 
         var matches = new ArrayList<>(packet.getCommandMatches());
-        if (configBoolean("tab-complete.hide-florium", true)) {
+        if (ConfigCache.PACKET_FLOW_TAB_COMPLETE_HIDE_FLORIUM) {
             matches.removeIf(match -> FLORIUM_COMPLETE.contains(match.getText()));
         }
         if (mode == 0) {
-            for (String name : configList("tab-complete.list")) {
+            for (String name : ConfigCache.PACKET_FLOW_TAB_COMPLETE_LIST) {
                 matches.add(new WrapperPlayServerTabComplete.CommandMatch(name));
             }
         } else if (mode == 1) {
@@ -818,33 +850,9 @@ public final class NetworkPacketListener implements PacketListener {
         return stack;
     }
 
-    private static int configInt(String path, int fallback) {
-        Object value = ConfigCache.packetFlow(path);
-        return value instanceof Number number
-                ? number.intValue() : fallback;
-    }
-
-    private static float configFloat(String path, float fallback) {
-        Object value = ConfigCache.packetFlow(path);
-        return value instanceof Number number
-                ? number.floatValue() : fallback;
-    }
-
-    private static boolean configBoolean(String path, boolean fallback) {
-        Object value = ConfigCache.packetFlow(path);
-        return value instanceof Boolean v
-                ? v : fallback;
-    }
-
-    private static List<String> configList(String path) {
-        Object value = ConfigCache.packetFlow(path);
-        if (!(value instanceof List<?> entries)) return List.of();
-        return entries.stream().filter(String.class::isInstance).map(String.class::cast).toList();
-    }
-
     private static Float hiddenHealth(int mode) {
         return switch (mode) {
-            case 0 -> configFloat("health.value", 20.0F);
+            case 0 -> ConfigCache.PACKET_FLOW_HEALTH_VALUE;
             case 1 -> ThreadLocalRandom.current().nextFloat(0.1F, 20.0F);
             default -> null;
         };

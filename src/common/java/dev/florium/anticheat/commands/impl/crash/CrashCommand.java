@@ -31,7 +31,6 @@ public final class CrashCommand extends Command {
         register(new FakeSizeCrash());
         register(new FallingCrash());
         register(new BoatCrash());
-        register(new RamCrash());
         if (dev.florium.anticheat.compat.common.ServerCompatibility.get().supportsSimulation()) {
             register(new FuntimeCrash());
             register(new TotemCrash());

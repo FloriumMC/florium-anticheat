@@ -83,7 +83,9 @@ public final class BukkitEventListener implements Listener {
             double factor = SuppressionEffects.multiplier(damager, now, true) * SuppressionEffects.multiplier(victim, now, false);
             event.setDamage(event.getDamage() * factor);
             damager.damageCutter = Math.max(damager.damageCutter - 0.01f, 0);
+            dispatch(target, event);
         }
+        dispatch(player, event);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -208,7 +210,7 @@ public final class BukkitEventListener implements Listener {
         }
         ManualReviewService.handleBoundary(event.getPlayer());
         dispatch(event.getPlayer(), event);
-        teleportSpectators(event.getPlayer(), event.getTo());
+        if (profile != null) teleportSpectators(profile, event.getTo());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -238,6 +240,7 @@ public final class BukkitEventListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onDeath(PlayerDeathEvent event) {
         ManualReviewService.handleBoundary(event.getEntity());
+        dispatch(event.getEntity(), event);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -285,6 +288,16 @@ public final class BukkitEventListener implements Listener {
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPickup(PlayerAttemptPickupItemEvent event) {
+        dispatch(event.getPlayer(), event);
+        event.getItem().setOwner(null);
+    }
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onDrop(PlayerDropItemEvent event) {
+        event.getItemDrop().setOwner(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPistonRetract(BlockPistonRetractEvent event) {
         piston(event.getBlock().getLocation(),
                 event.getDirection().getDirection().multiply(-1.0)
@@ -318,8 +331,8 @@ public final class BukkitEventListener implements Listener {
         );
     }
 
-    private static void teleportSpectators(Player player, Location loc) {
-        PlayerProfile profile = Players.getProfile(player);
+    private static void teleportSpectators(PlayerProfile profile, Location loc) {
+        if (loc == null) return;
         for (PlayerProfile spec : profile.getSpectators()) {
             if (spec.isSpectating()) {
                 spec.getPlayer().teleport(loc);

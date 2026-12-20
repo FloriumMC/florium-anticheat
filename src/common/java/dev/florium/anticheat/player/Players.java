@@ -1,10 +1,12 @@
 package dev.florium.anticheat.player;
 
+import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.checks.neural.aim.AimMLCheck;
 import dev.florium.anticheat.checks.neural.crystal.CrystalMLCheck;
 import dev.florium.anticheat.network.EntityCache;
 import dev.florium.anticheat.neural.PassiveProfileArchive;
 import dev.florium.anticheat.platform.LogUtils;
+import dev.florium.anticheat.platform.PlatformScheduler;
 import dev.florium.anticheat.utils.MessageUtils;
 import dev.florium.anticheat.utils.config.Translation;
 import org.bukkit.entity.Player;
@@ -105,13 +107,11 @@ public final class Players {
 
     private static void evict(UUID playerId, PlayerProfile profile) {
         if (profile.isOnline() || !profiles.remove(playerId, profile)) return;
-        try {
-            PassiveProfileArchive.remember(profile);
-            persistLogs(profile);
-        } finally {
-            AimMLCheck.clearRecordingState(playerId);
-            EntityCache.untrack(profile.getPlayer().getEntityId());
-        }
+        AimMLCheck.clearRecordingState(playerId);
+        EntityCache.untrack(profile.getPlayer().getEntityId());
+        PassiveProfileArchive.remember(profile);
+        // Log flushing touches the disk; keep it off the server/global tick thread.
+        PlatformScheduler.runAsync(FloriumAC.getInstance(), () -> persistLogs(profile));
     }
 
     private static void persistLogs(PlayerProfile profile) {

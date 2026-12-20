@@ -1,12 +1,12 @@
 package dev.florium.anticheat.network;
 
-import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.packettype.PacketTypeCommon;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
+import io.netty.handler.timeout.ReadTimeoutException;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -47,7 +47,7 @@ public final class NetworkDiagnostics implements Listener {
         plugin = owner;
         logWriter = new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
                 java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(512),
-                Thread.ofPlatform().daemon().name("Sentryl-Network-Log").factory(),
+                Thread.ofPlatform().daemon().name("Florium-Network-Log").factory(),
                 new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
         try {
             Files.createDirectories(owner.getDataFolder().toPath());
@@ -69,7 +69,7 @@ public final class NetworkDiagnostics implements Listener {
             heartbeatAt = System.nanoTime();
         }, 1, 20);
         watchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
-                Thread.ofPlatform().daemon().name("Sentryl-Network-Watchdog").factory());
+                Thread.ofPlatform().daemon().name("Florium-Network-Watchdog").factory());
         watchdog.scheduleWithFixedDelay(NetworkDiagnostics::checkStalls, 1, 1,
                 java.util.concurrent.TimeUnit.SECONDS);
     }
@@ -129,22 +129,22 @@ public final class NetworkDiagnostics implements Listener {
     }
 
     private static void watch(Player player) {
-        Object raw = PacketEvents.getAPI().getPlayerManager().getChannel(player);
-        if (raw instanceof Channel channel) install(channel, player.getUniqueId(), player.getName());
+        Channel channel = PlayerChannels.current(player.getUniqueId());
+        if (channel != null) install(channel, player.getUniqueId(), player.getName());
     }
 
     static void install(Channel channel, UUID id, String name) {
         JavaPlugin owner = plugin;
         Runnable attach = () -> {
-            if (plugin != owner || !channel.isOpen()) return;
+            if (owner == null || plugin != owner || !channel.isActive()) return;
             Trace trace = new Trace(channel, id, name);
             var previous = channel.pipeline().get(HANDLER);
             if (previous != null) channel.pipeline().remove(previous);
-            CHANNELS.put(channel, trace);
-            PLAYERS.put(id, trace);
             if (channel.pipeline().get("packet_handler") != null) {
                 channel.pipeline().addBefore("packet_handler", HANDLER, trace);
             } else channel.pipeline().addLast(HANDLER, trace);
+            CHANNELS.put(channel, trace);
+            PLAYERS.put(id, trace);
         };
         if (channel.eventLoop().inEventLoop()) attach.run();
         else {
@@ -174,7 +174,7 @@ public final class NetworkDiagnostics implements Listener {
     }
 
     public static void failure(Player player, String message, Throwable failure) {
-        record(Level.WARNING, identity(player) + " " + safe(message), failure);
+        record(Level.WARNING, (player == null ? "[network]" : identity(player)) + " " + safe(message), failure);
     }
 
     private static String identity(Player player) {
@@ -258,7 +258,13 @@ public final class NetworkDiagnostics implements Listener {
         }
 
         @Override public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-            record(Level.WARNING, identity() + " transport exception" + traffic(), cause);
+            if (cause instanceof ReadTimeoutException) {
+                // Minecraft closes the channel synchronously when the timeout is forwarded.
+                closeReported = true;
+                record(Level.WARNING, identity() + " read timeout (ReadTimeoutException)" + traffic(), null);
+            } else {
+                record(Level.WARNING, identity() + " transport exception" + traffic(), cause);
+            }
             ctx.fireExceptionCaught(cause);
         }
 

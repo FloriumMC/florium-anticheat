@@ -31,9 +31,11 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class AimMLCheck extends NeuralCheck {
+    private static final long ATTACK_IDLE_MILLIS = 750L;
     private static final long SEQUENCE_GAP_MILLIS = 1_000L;
     private static final long INFERENCE_MAX_AGE_MILLIS = 5_000L;
     private static final long PRACTICE_TRACKING_MILLIS = 2_000L;
@@ -47,12 +49,29 @@ public final class AimMLCheck extends NeuralCheck {
     private CompletableFuture<Void> inferenceTail = CompletableFuture.completedFuture(null);
     private AimDatasetRecording.Session recordingSession;
     private long lastFrameAt;
-    private Player activeTarget;
     private Entity practiceTarget;
     private long practiceTargetUntil;
     private final AimAttackWindow<PendingWindow> windows = new AimAttackWindow<>();
 
-    private record PendingWindow(int entityId, long replayAttackId) { }
+    private PendingWindow lastAttack;
+
+    private static final class PendingWindow {
+        final int entityId;
+        final long replayAttackId;
+        final AimTickHistory<AimTargetFeatures> targets = new AimTickHistory<>();
+        Player target;
+
+        PendingWindow(int entityId, long replayAttackId, Player target) {
+            this.entityId = entityId;
+            this.replayAttackId = replayAttackId;
+            this.target = target;
+        }
+
+        void append(AimFrame tick) {
+            AimTargetFeatures previous = targets.isEmpty() ? AimTargetFeatures.MISSING : targets.getLast();
+            targets.add(captureTarget(tick, previous, target));
+        }
+    }
 
     @Override
     public Material getGuiMaterial() {
@@ -130,13 +149,12 @@ public final class AimMLCheck extends NeuralCheck {
             resetSequence();
             return;
         }
-        PendingWindow completed = windows.beforeMovement();
-        if (completed != null) {
-            activeTarget = null;
-            submitWindow(recording, completed);
-        }
         rememberFrame(event, delta, location);
         windows.afterMovement();
+        AimAttackWindow.Entry<PendingWindow> completed;
+        while ((completed = windows.pollReady()) != null) {
+            submitWindow(recording, completed);
+        }
     }
 
     private void handleAttack(UseEntityEvent event) {
@@ -162,23 +180,32 @@ public final class AimMLCheck extends NeuralCheck {
         }
 
         if (windows.canStart(frames.size())) {
-            activeTarget = geometryTarget;
-            int anchor = windows.start(new PendingWindow(entityId, event.getReplayAttackId()), frames.size());
-            // Capture the prefix now, before death or respawn clears the target history.
-            var history = frames.snapshot();
-            AimTargetFeatures previous = AimTargetFeatures.MISSING;
-            for (int i = history.size() - anchor - 1; i < history.size(); i++) {
-                AimFrame tick = history.get(i);
-                tick.target = captureTarget(tick, previous);
-                previous = tick.target;
+            PendingWindow window = new PendingWindow(entityId, event.getReplayAttackId(), geometryTarget);
+            windows.start(window, frames.size());
+            // Keep the entire prefix for the idle fallback, even if the target dies.
+            for (AimFrame tick : frames) window.append(tick);
+            lastAttack = window;
+            AsyncScheduler.later(() -> flushIdle(window), ATTACK_IDLE_MILLIS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void flushIdle(PendingWindow expected) {
+        synchronized (stateLock) {
+            if (lastAttack != expected || instance(profile) != this || !enabled) return;
+            AimDatasetRecording.Session recording = currentRecording();
+            lastAttack = null;
+            AimAttackWindow.Entry<PendingWindow> completed;
+            while ((completed = windows.pollIdle(frames.size())) != null) {
+                submitWindow(recording, completed);
             }
         }
     }
 
-    private void submitWindow(AimDatasetRecording.Session recording, PendingWindow window) {
-        var input = AimInputFrame.window(collectFrames(window));
+    private void submitWindow(AimDatasetRecording.Session recording, AimAttackWindow.Entry<PendingWindow> entry) {
+        PendingWindow window = entry.attack();
+        var input = AimInputFrame.window(collectFrames(window, entry.anchor()));
         if (recording != null) {
-            recording.capture(input, 64);
+            if (entry.primary()) recording.capture(input, 64);
             if (!ConfigCache.TEST && !AimTrainingPreview.watching(profile.getPlayer().getUniqueId())) {
                 return;
             }
@@ -189,7 +216,7 @@ public final class AimMLCheck extends NeuralCheck {
             profile.debug("&7AimML sample rejected: " + rejection);
             return;
         }
-        queueInference(input, replayInput, frames.getLast().capturedAt, recording == null, window.replayAttackId());
+        queueInference(input, replayInput, frames.getLast().capturedAt, recording == null && entry.primary(), window.replayAttackId);
     }
 
     private AimDatasetRecording.Session currentRecording() {
@@ -205,9 +232,9 @@ public final class AimMLCheck extends NeuralCheck {
     private void resetSequence() {
         frames.clear();
         kinematics.clear();
-        activeTarget = null;
         practiceTarget = null;
         windows.clear();
+        lastAttack = null;
         lastFrameAt = 0L;
         resetInferenceQueue();
     }
@@ -230,13 +257,17 @@ public final class AimMLCheck extends NeuralCheck {
         if (practiceTarget != null && event.capturedAt() <= practiceTargetUntil && practiceTarget.isValid()) {
             frame.practicePosition = practicePosition(practiceTarget, event.capturedAt());
         }
-        if (activeTarget != null && isGeometryTarget(activeTarget)) {
-            frame.target = captureTarget(frame, previous == null ? AimTargetFeatures.MISSING : previous.target);
-        }
+        windows.forEachPending(window -> {
+            if (window.target != null && !isGeometryTarget(window.target)) {
+                window.targets.add(AimTargetFeatures.MISSING);
+            } else {
+                window.append(frame);
+            }
+        });
         frames.add(frame);
     }
 
-    private AimTargetFeatures captureTarget(AimFrame tick, AimTargetFeatures previous) {
+    private static AimTargetFeatures captureTarget(AimFrame tick, AimTargetFeatures previous, Player activeTarget) {
         if (activeTarget == null) return AimTargetFeatures.MISSING;
         var practice = tick.practicePosition;
         return AimTargetFeatures.capture(tick.location, tick.sneaking, tick.capturedAt, activeTarget,
@@ -331,9 +362,9 @@ public final class AimMLCheck extends NeuralCheck {
                 if (playerId.equals(check.profile.getPlayer().getUniqueId())) {
                     check.resetPlayerState();
                 } else {
-                    if (check.activeTarget != null && playerId.equals(check.activeTarget.getUniqueId())) {
-                        check.activeTarget = null;
-                    }
+                    check.windows.forEachPending(window -> {
+                        if (window.target != null && playerId.equals(window.target.getUniqueId())) window.target = null;
+                    });
                     if (check.practiceTarget != null && playerId.equals(check.practiceTarget.getUniqueId())) {
                         check.practiceTarget = null;
                     }
@@ -423,21 +454,21 @@ public final class AimMLCheck extends NeuralCheck {
                 && now - capturedAt <= timeout;
     }
 
-    private List<AimInputFrame> collectFrames(PendingWindow window) {
+    private List<AimInputFrame> collectFrames(PendingWindow window, int anchor) {
         List<AimInputFrame> rows = new ArrayList<>(WINDOW_SIZE);
         List<AimFrame> ticks = frames.snapshot();
-        int anchor = windows.anchor();
+        var targets = window.targets.snapshot();
         int from = 0, to = ticks.size();
         for (int index = 0; index < ticks.size(); index++) {
             AimFrame tick = ticks.get(index);
-            if (!tick.mixedTargets && (tick.attackedEntityId == null || tick.attackedEntityId == window.entityId())) continue;
+            if (!tick.mixedTargets && (tick.attackedEntityId == null || tick.attackedEntityId == window.entityId)) continue;
             if (index < anchor) from = index + 1;
             else if (index > anchor) { to = index; break; }
             else { from = anchor + 1; to = anchor + 1; break; }
         }
         for (int index = 0; index < ticks.size(); index++) {
             AimFrame tick = ticks.get(index);
-            AimTargetFeatures features = index >= from && index < to ? tick.target : AimTargetFeatures.MISSING;
+            AimTargetFeatures features = index >= from && index < to ? targets.get(index) : AimTargetFeatures.MISSING;
             boolean attacked = tick.attackedEntityId != null;
             rows.add(new AimInputFrame(tick.location, tick.delta, tick.motion, features, tick.deltaMillis,
                     tick.horizontalMovement, tick.rotationChanged, attacked, tick.sneaking, tick.mixedTargets));
@@ -454,7 +485,6 @@ public final class AimMLCheck extends NeuralCheck {
         private final double horizontalMovement;
         private final Location location;
         private final boolean sneaking;
-        private AimTargetFeatures target = AimTargetFeatures.MISSING;
         private PracticePosition practicePosition;
         private Integer attackedEntityId;
         private boolean mixedTargets;

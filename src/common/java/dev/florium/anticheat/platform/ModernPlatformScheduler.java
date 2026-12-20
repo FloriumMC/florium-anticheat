@@ -29,6 +29,11 @@ public final class ModernPlatformScheduler {
     private ModernPlatformScheduler() {
     }
 
+    /** Re-enables scheduling after a previous disable/reload called {@link #cancelAll(Plugin)}. */
+    public static synchronized void start() {
+        stopping = false;
+    }
+
     public static void runGlobal(Plugin plugin, Runnable action) {
         schedule(registration -> Bukkit.getGlobalRegionScheduler().run(
                 plugin, task -> registration.runOnce(action)));
@@ -251,9 +256,7 @@ public final class ModernPlatformScheduler {
             try {
                 action.run();
             } catch (Throwable throwable) {
-                Bukkit.getLogger().severe("Sentryl scheduled task failed: "
-                        + throwable.getMessage());
-                throwable.printStackTrace();
+                Bukkit.getLogger().log(java.util.logging.Level.SEVERE, "Florium scheduled task failed", throwable);
             }
         };
     }

@@ -247,6 +247,12 @@ public record ManualReplay(
         UNCONFIRMED
     }
 
+    public ManualReplay withPrediction(Prediction result) {
+        return new ManualReplay(schemaVersion, replayId, playerId, playerName, targetId, targetName,
+                capturedAt, endedAt, worldName, frames, actions, samples, result, actorInventory,
+                detector, featureSchema);
+    }
+
     /**
      * Aggregate of the inference results observed while the replay was
      * captured. A zero count deliberately yields SKIP rather than silently

@@ -49,7 +49,7 @@ public final class PassiveProfileArchive {
     private final JavaPlugin plugin;
     private final Path root;
     private final ScheduledExecutorService io = Executors.newSingleThreadScheduledExecutor(
-            Thread.ofPlatform().daemon().name("Sentryl-Passive-Archive").factory());
+            Thread.ofPlatform().daemon().name("Florium-Passive-Archive").factory());
     private volatile boolean stopping;
     private boolean uploading;
 
@@ -70,7 +70,7 @@ public final class PassiveProfileArchive {
         archive.stopping = true;
         archive.io.shutdown();
         try {
-            if (!archive.io.awaitTermination(10, TimeUnit.SECONDS)) archive.io.shutdownNow();
+            if (!archive.io.awaitTermination(3, TimeUnit.SECONDS)) archive.io.shutdownNow();
         } catch (InterruptedException interrupted) {
             archive.io.shutdownNow();
             Thread.currentThread().interrupt();

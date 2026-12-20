@@ -6,6 +6,7 @@ import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import com.github.retrooper.packetevents.wrapper.play.server.*;
 import dev.florium.anticheat.compat.common.ServerCompatibility;
 import dev.florium.anticheat.network.NetworkDiagnostics;
+import dev.florium.anticheat.network.PlayerChannels;
 import dev.florium.anticheat.platform.PlatformScheduler;
 import dev.florium.anticheat.platform.VersionUtil;
 import dev.florium.anticheat.player.PlayerProfile;
@@ -76,10 +77,10 @@ public final class PlayerSyncService {
     }
 
     public static void sendTransaction(PlayerProfile profile) {
-        if (stopping || PacketEvents.getAPI() == null) return;
+        if (stopping) return;
         Player player = profile.getPlayer();
-        Object rawChannel = PacketEvents.getAPI().getPlayerManager().getChannel(player);
-        if (!(rawChannel instanceof Channel channel) || !channel.isOpen()) return;
+        Channel channel = PlayerChannels.current(player.getUniqueId());
+        if (channel == null) return;
         // A stalled event loop must not accumulate one task per server tick.
         if (!scheduled.add(channel)) return;
         Runnable pump = () -> {
@@ -103,11 +104,15 @@ public final class PlayerSyncService {
     }
 
     static void pump(PlayerProfile profile, Channel channel) {
-        if (stopping || !profile.isOnline() || profile.transactionBoot || !channel.isOpen()) return;
+        if (stopping || !profile.isOnline() || profile.transactionBoot || !channel.isActive()) return;
+        var protocol = PacketEvents.getAPI().getProtocolManager();
+        if (protocol.getChannel(profile.getPlayer().getUniqueId()) != channel) return;
+        var user = protocol.getUser(channel);
+        if (user == null || user.getChannel() != channel) return;
         var state = profile.getSyncState();
         state.expireUnsent(now());
         if (state.timedOut(now())) state.invalidateAcknowledgements();
-        ClientVersion client = PacketEvents.getAPI().getPlayerManager().getClientVersion(profile.getPlayer());
+        ClientVersion client = user.getClientVersion();
         boolean shortId = !VersionUtil.is1_17orAbove() || client == null
                 || client.isOlderThan(ClientVersion.V_1_17);
         Integer id = state.reserve(now(), shortId);
@@ -120,7 +125,7 @@ public final class PlayerSyncService {
                 ? new WrapperPlayServerWindowConfirmation(0, id.shortValue(), false)
                 : new WrapperPlayServerKeepAlive(id);
         try {
-            PacketEvents.getAPI().getPlayerManager().sendPacket(profile.getPlayer(), packet);
+            user.sendPacket(packet);
         } catch (RuntimeException failure) {
             state.failed(id);
             NetworkDiagnostics.failure(profile.getPlayer(), "transaction send failed", failure);

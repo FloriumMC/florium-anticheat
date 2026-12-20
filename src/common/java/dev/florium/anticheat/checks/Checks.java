@@ -52,16 +52,16 @@ public class Checks {
                 SprintTimingCheck::new,
                 WallAttackCheck::new,
                 TimerCheck::new,
-                InventoryMovementCheck::new,
+//                InventoryMovementCheck::new,
                 TickSwapCheck::new,
                 DecoyInteractionCheck::new,
                 ExploitCheck::new,
-                InteractCheck::new,
+//                InteractCheck::new,
                 AimGcdCheck::new,
                 GhostBlockCheck::new,
                 CriticalStepCheck::new,
-                HitboxesCheck::new,
-                PredictionCheck::new
+                HitboxesCheck::new
+//                PredictionCheck::new
         ));
         for (var definition : NeuralCheckRegistry.all()) {
             result.add(definition.factory()::apply);

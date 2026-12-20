@@ -10,7 +10,7 @@ import org.bukkit.GameMode;
 @UtilityClass
 public class Ticks {
     public void init() {
-        PlatformScheduler.repeatGlobal(
+        PlatformScheduler.repeatAsync(
                 FloriumAC.getInstance(), Ticks::tick, 1L, 1L);
     }
     public long tick = 0;
@@ -38,7 +38,7 @@ public class Ticks {
                     action.run();
                 } catch (Throwable failure) {
                     FloriumAC.getInstance().getLogger().log(java.util.logging.Level.SEVERE,
-                            "Sentryl player tick failed", failure);
+                            "Florium player tick failed", failure);
                 }
             } else PlatformScheduler.runEntity(FloriumAC.getInstance(), profile.getPlayer(), action);
         });

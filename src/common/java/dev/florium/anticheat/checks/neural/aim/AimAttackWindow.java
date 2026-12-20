@@ -1,43 +1,61 @@
 package dev.florium.anticheat.checks.neural.aim;
 
-/** A 32-tick window: prefer 16 ticks of pre-roll, fill missing history after the attack. */
+import java.util.ArrayDeque;
+import java.util.function.Consumer;
+
+/** Each attack tick gets its own 32-tick view of the shared movement history. */
 final class AimAttackWindow<T> {
     static final int WINDOW = AimTickHistory.WINDOW;
     static final int BEFORE = WINDOW / 2;
-    private int anchor;
-    private T pending;
-    private int remaining;
+    record Entry<T>(T attack, int anchor, long endTick, boolean primary) {}
+
+    private final ArrayDeque<Entry<T>> pending = new ArrayDeque<>();
+    private long tick;
+    private long primaryEnd = -1;
+    private boolean started;
 
     boolean canStart(int frames) {
-        return pending == null && frames > 0;
+        return !started && frames > 0;
     }
 
-    int start(T attack, int frames) {
+    void start(T attack, int frames) {
         if (!canStart(frames)) throw new IllegalStateException("No available attack frame");
-        pending = attack;
-        anchor = Math.min(BEFORE, frames - 1);
-        remaining = WINDOW - anchor - 1;
-        return anchor;
+        int anchor = Math.min(BEFORE, frames - 1);
+        long end = tick + WINDOW - anchor - 1;
+        // Keep the original cadence for training and the violation buffer.
+        boolean primary = tick > primaryEnd;
+        if (primary) primaryEnd = end;
+        pending.addLast(new Entry<>(attack, anchor, end, primary));
+        started = true;
     }
 
-    int anchor() {
-        return anchor;
+    /** Early attacks can finish together when the history first reaches 32 ticks. */
+    Entry<T> pollReady() {
+        return !pending.isEmpty() && pending.getFirst().endTick() <= tick ? pending.removeFirst() : null;
     }
 
-    /** Seal the last frame only after any attacks belonging to it have arrived. */
-    T beforeMovement() {
-        if (remaining != 0) return null;
-        T completed = pending;
-        pending = null;
-        return completed;
+    // After combat stops, use older real ticks to replace the missing post-roll.
+    Entry<T> pollIdle(int frames) {
+        if (frames < WINDOW || pending.isEmpty()) return null;
+        Entry<T> entry = pending.removeFirst();
+        int anchor = entry.anchor() + Math.toIntExact(entry.endTick() - tick);
+        if (entry.primary()) primaryEnd = tick;
+        return new Entry<>(entry.attack(), anchor, tick, entry.primary());
+    }
+
+    void forEachPending(Consumer<T> action) {
+        for (Entry<T> entry : pending) action.accept(entry.attack());
     }
 
     void afterMovement() {
-        if (pending != null) remaining--;
+        tick++;
+        started = false;
     }
 
     void clear() {
-        pending = null;
-        remaining = 0;
+        pending.clear();
+        tick = 0;
+        primaryEnd = -1;
+        started = false;
     }
 }
