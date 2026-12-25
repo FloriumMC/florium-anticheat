@@ -1,5 +1,6 @@
 package dev.florium.anticheat.saas;
 
+import dev.florium.anticheat.api.neural.AimCapture;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -7,7 +8,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.api.neural.NeuralSchema;
-import dev.florium.anticheat.api.neural.NeuralSchemas;
 import dev.florium.anticheat.api.neural.PassiveProfile;
 import dev.florium.anticheat.manual.ManualReplay;
 import dev.florium.anticheat.neural.NeuralCheckRegistry;
@@ -37,7 +37,7 @@ public final class SaasClient {
 
     private static final Gson GSON = new Gson();
     private static final AtomicBoolean WARNED_UNAVAILABLE = new AtomicBoolean();
-    private static final Semaphore INFERENCE_SLOTS = new Semaphore(64);
+    private static final Semaphore INFERENCE_SLOTS = new Semaphore(64, true);
     private static volatile HttpClient httpClient;
     private static ServerControlClient control;
     private static volatile ServerPresenceClient serverPresenceClient;
@@ -50,7 +50,6 @@ public final class SaasClient {
     private static volatile List<ModelInfo> cachedModels = List.of();
     private static volatile CompletableFuture<List<ModelInfo>> modelsRefreshInFlight;
     private static final java.util.Map<String, Registration> registrations = new java.util.HashMap<>();
-    private static volatile java.util.Set<String> legacyMiningModels = java.util.Set.of();
 
     private record Registration(CompletableFuture<Void> result, long startedAt) { }
 
@@ -106,10 +105,6 @@ public final class SaasClient {
                 return null;
             });
         }
-        modelMenu("xray").exceptionally(failure -> {
-            plugin.getLogger().warning("Could not load legacy mining modes: " + readableMessage(failure));
-            return List.of();
-        });
         refreshModels().whenComplete((models, failure) -> {
             if (failure == null) {
                 available = true;
@@ -165,7 +160,6 @@ public final class SaasClient {
         cachedModels = List.of();
         modelsRefreshInFlight = null;
         synchronized (registrations) { registrations.clear(); }
-        legacyMiningModels = java.util.Set.of();
         HttpClient client = httpClient;
         httpClient = null;
         try {
@@ -228,22 +222,40 @@ public final class SaasClient {
             String detector, JsonObject body, UUID playerId, boolean preview) {
         if (playerId != null) body.addProperty("playerId", playerId.toString());
         if (preview) body.addProperty("preview", true);
+        if (AimCapture.TICK.detector().equals(detector)) {
+            // At most three requests per player reach this point. Park a virtual
+            // thread when the shared HTTP budget is busy, never the game thread.
+            return awaitInferenceSlot(INFERENCE_SLOTS, () -> postInference(detector, body));
+        }
         if (!INFERENCE_SLOTS.tryAcquire()) {
             return CompletableFuture.failedFuture(new IllegalStateException(
                     "Too many SaaS inference requests are already in flight"));
         }
-        CompletableFuture<InferenceResponse> pending;
         try {
-            pending = request("POST", "/v1/neural/" + detector + "/inference", body,
-                    requestTimeout, InferenceResponse::parse);
+            return postInference(detector, body).whenComplete((value, error) -> INFERENCE_SLOTS.release());
         } catch (RuntimeException failure) {
             INFERENCE_SLOTS.release();
             return CompletableFuture.failedFuture(failure);
         }
-        return pending.whenComplete((response, failure) -> {
-            INFERENCE_SLOTS.release();
+    }
+
+    static <T> CompletableFuture<T> awaitInferenceSlot(Semaphore slots,
+            java.util.function.Supplier<CompletableFuture<T>> send) {
+        return CompletableFuture.supplyAsync(() -> {
+            slots.acquireUninterruptibly();
+            try {
+                return send.get().join();
+            } finally {
+                slots.release();
+            }
+        }, Thread::startVirtualThread);
+    }
+
+    private static CompletableFuture<InferenceResponse> postInference(String detector, JsonObject body) {
+        return request("POST", "/v1/neural/" + detector + "/inference", body,
+                requestTimeout, InferenceResponse::parse).whenComplete((response, failure) -> {
             // An unfinished example detector must not change Aim availability.
-            if (NeuralSchemas.AIM.detector().equals(detector)) {
+            if (AimCapture.TICK.detector().equals(detector)) {
                 available = failure == null;
                 if (failure == null) WARNED_UNAVAILABLE.set(false);
                 else warnUnavailable(failure);
@@ -252,27 +264,13 @@ public final class SaasClient {
     }
 
     public record ModelMenuItem(String detector, String id, String name, List<String> lore, String material,
-                                boolean allowed, boolean legacyMining, String activeFormat, String activeFile,
+                                boolean allowed, String activeFormat, String activeFile,
                                 @com.google.gson.annotations.SerializedName("default") boolean defaultModel) { }
 
     public static CompletableFuture<List<ModelMenuItem>> modelMenu(String detector) {
         return request("GET", "/v1/neural/" + detector + "/models/menu", null)
-                .thenApply(json -> {
-                    var items = List.of(GSON.fromJson(json.get("models"), ModelMenuItem[].class));
-                    if ("xray".equals(detector)) {
-                        var legacy = new java.util.HashSet<String>();
-                        for (var item : items) {
-                            if (!item.legacyMining()) continue;
-                            legacy.add(item.id());
-                            if (item.defaultModel()) legacy.add("default");
-                        }
-                        legacyMiningModels = java.util.Set.copyOf(legacy);
-                    }
-                    return items;
-                });
+                .thenApply(json -> List.of(GSON.fromJson(json.get("models"), ModelMenuItem[].class)));
     }
-
-    public static boolean legacyMining(String model) { return legacyMiningModels.contains(model); }
 
     public record ManagedToken(long id, String server, boolean trusted, boolean active) { }
 
@@ -321,6 +319,16 @@ public final class SaasClient {
         return neuralRequest(detector, "dataset/actions", body);
     }
 
+    public static CompletableFuture<DatasetSubmission> uploadAimRecording(java.nio.file.Path file) {
+        try {
+            var body = HttpRequest.BodyPublishers.ofFile(file);
+            return sendRequest("POST", "/v1/neural/aim/dataset/sessions", body, uploadTimeout,
+                    (json, headers) -> GSON.fromJson(json, DatasetSubmission.class));
+        } catch (java.io.IOException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+    }
+
     public static CompletableFuture<DatasetSubmission> saveWindows(
             List<NeuralWindow> windows, boolean cheat, UUID playerId, String name,
             String session, String context, ManualReplay replay, DatasetActor actor) {
@@ -344,7 +352,7 @@ public final class SaasClient {
             String playerName, String sessionId, String context, DatasetActor actor)
     {
         return uploadSessionParts("aim", samples, cheat, playerId, playerName, sessionId, context,
-                null, actor, part -> archivedSamples(NeuralSchemas.AIM, part));
+                null, actor, part -> archivedSamples(AimCapture.TICK, part));
     }
 
     public static CompletableFuture<DatasetSubmission> saveManualSession(
@@ -358,7 +366,7 @@ public final class SaasClient {
             String sessionId, String context, ManualReplay replay, DatasetActor actor)
     {
         return uploadSessionParts("aim", samples, cheat, playerId, playerName, sessionId, context,
-                replay, actor, part -> archivedSamples(replay == null ? NeuralSchemas.AIM
+                replay, actor, part -> archivedSamples(replay == null ? AimCapture.TICK
                         : replay.aimSampleSchema(part.getFirst().size()), part));
     }
 
@@ -688,6 +696,13 @@ public final class SaasClient {
     private static <T> CompletableFuture<T> request(
             String method, String path, JsonObject body, Duration timeout,
             java.util.function.BiFunction<JsonObject, HttpHeaders, T> decode) {
+        return sendRequest(method, path, body == null ? null : HttpRequest.BodyPublishers.ofString(
+                GSON.toJson(body)), timeout, decode);
+    }
+
+    private static <T> CompletableFuture<T> sendRequest(
+            String method, String path, HttpRequest.BodyPublisher body, Duration timeout,
+            java.util.function.BiFunction<JsonObject, HttpHeaders, T> decode) {
         if (!enabled || httpClient == null || baseUri == null) {
             return CompletableFuture.failedFuture(
                     new IllegalStateException("SaaS integration is disabled"));
@@ -703,8 +718,7 @@ public final class SaasClient {
             builder.method(method, HttpRequest.BodyPublishers.noBody());
         } else {
             builder.header("Content-Type", "application/json");
-            builder.method(method, HttpRequest.BodyPublishers.ofString(
-                    GSON.toJson(body)));
+            builder.method(method, body);
         }
         return httpClient.sendAsync(
                         builder.build(), HttpResponse.BodyHandlers.ofString())

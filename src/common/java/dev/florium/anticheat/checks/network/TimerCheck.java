@@ -3,7 +3,7 @@ package dev.florium.anticheat.checks.network;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerFlying;
 import dev.florium.anticheat.checks.Check;
-import dev.florium.anticheat.events.TickEvent;
+import dev.florium.anticheat.events.ServerTickEvent;
 import dev.florium.anticheat.player.PlayerProfile;
 
 public class TimerCheck extends Check {
@@ -24,7 +24,7 @@ public class TimerCheck extends Check {
             long arrival = e.getTimestamp();
             if (arrival == 0) arrival = now;
             timing.movement(arrival, now);
-        } else if (event instanceof TickEvent e) {
+        } else if (event instanceof ServerTickEvent e) {
             double debt = timing.poll(System.nanoTime(), profile.isIgnoreFirstTick()
                     || System.currentTimeMillis() - profile.getLastTeleport() <= 1000);
             if (debt > 0) {

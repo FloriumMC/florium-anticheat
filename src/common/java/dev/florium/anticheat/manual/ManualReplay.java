@@ -1,8 +1,8 @@
 package dev.florium.anticheat.manual;
 
+import dev.florium.anticheat.api.neural.XrayCapture;
 import dev.florium.anticheat.api.neural.AimCapture;
 import dev.florium.anticheat.api.neural.NeuralSchema;
-import dev.florium.anticheat.api.neural.NeuralSchemas;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,13 +38,15 @@ public record ManualReplay(
     static final int LEGACY_SCHEMA_VERSION = 3;
 
     public NeuralSchema aimSampleSchema(int channels) {
-        return schemaVersion >= CURRENT_SCHEMA_VERSION && channels == NeuralSchemas.AIM.channels().size()
-                ? NeuralSchemas.AIM : AimCapture.archivedSchema(channels);
+        return schemaVersion >= CURRENT_SCHEMA_VERSION && channels == AimCapture.TICK.channels().size()
+                ? AimCapture.TICK : AimCapture.archivedSchema(channels);
     }
 
     public NeuralSchema xraySampleSchema() {
-        if (NeuralSchemas.XRAY_V4.version().equals(featureSchema)) return NeuralSchemas.XRAY_V4;
-        return NeuralSchemas.XRAY_V2.version().equals(featureSchema) ? NeuralSchemas.XRAY_V2 : NeuralSchemas.XRAY;
+        if (!XrayCapture.ROUTE.version().equals(featureSchema)) {
+            throw new IllegalArgumentException("Unsupported Xray replay schema");
+        }
+        return XrayCapture.ROUTE;
     }
 
     public ManualReplay(int schemaVersion, UUID replayId, UUID playerId, String playerName,

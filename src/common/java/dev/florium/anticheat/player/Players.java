@@ -61,6 +61,7 @@ public final class Players {
     }
 
     public static void unload(Player player) {
+        AimMLCheck.stopRecording(player.getUniqueId());
         PlayerProfile profile = profiles.get(player.getUniqueId());
         if (profile != null) {
             profile.setOnline(false);

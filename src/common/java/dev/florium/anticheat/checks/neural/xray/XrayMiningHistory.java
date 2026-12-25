@@ -1,7 +1,6 @@
 package dev.florium.anticheat.checks.neural.xray;
 
-import dev.florium.anticheat.api.neural.NeuralSchema;
-import dev.florium.anticheat.api.neural.NeuralSchemas;
+import dev.florium.anticheat.api.neural.XrayCapture;
 import dev.florium.anticheat.geometry.MathUtil;
 import dev.florium.anticheat.manual.ManualReplay;
 import dev.florium.anticheat.neural.NeuralWindow;
@@ -15,14 +14,13 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /** Builds time-ordered mining windows anchored to the first block of a vein. */
-public final class XrayMiningHistory implements XrayInputAdapter {
-    private static final int CONTEXT_BLOCKS = NeuralSchemas.XRAY_CONTEXT_BLOCKS;
+public final class XrayMiningHistory {
+    private static final int CONTEXT_BLOCKS = XrayCapture.CONTEXT_BLOCKS;
     private static final int MAX_VEIN_BLOCKS = 30;
     static final long FOLLOW_UP_NANOS = TimeUnit.SECONDS.toNanos(20);
     private static final long IDLE_NANOS = TimeUnit.MINUTES.toNanos(1);
 
     private final int veinsPerWindow;
-    private final int approachBlocks;
     private final Deque<Sample> history = new ArrayDeque<>();
     private final Deque<Pending> pending = new ArrayDeque<>();
     private final Deque<Long> veinCutoffs = new ArrayDeque<>();
@@ -34,15 +32,6 @@ public final class XrayMiningHistory implements XrayInputAdapter {
     private long lastBreak;
 
     public XrayMiningHistory(int veinsPerWindow) {
-        this(veinsPerWindow, CONTEXT_BLOCKS);
-    }
-
-    static XrayMiningHistory v4(int veinsPerWindow) {
-        return new XrayMiningHistory(veinsPerWindow, NeuralSchemas.XRAY_V4_APPROACH);
-    }
-
-    private XrayMiningHistory(int veinsPerWindow, int approachBlocks) {
-        this.approachBlocks = approachBlocks;
         if (veinsPerWindow < 1 || veinsPerWindow > MAX_VEIN_BLOCKS) {
             throw new IllegalArgumentException("Invalid number of veins per Xray window");
         }
@@ -52,7 +41,7 @@ public final class XrayMiningHistory implements XrayInputAdapter {
     public record BlockSample(Location eye, Location previousLook, Vector velocity, Location block, String ore, long time) { }
 
     public record Window(List<BreakFrame> frames, XrayFeatures targetFeatures, List<MiningStep> path) {
-        NeuralWindow input(NeuralSchema archive) {
+        NeuralWindow input() {
             return NeuralWindow.from(frames)
                     .field("dx", f -> f.geometry().dx())
                     .field("dy", f -> f.geometry().dy())
@@ -69,7 +58,7 @@ public final class XrayMiningHistory implements XrayInputAdapter {
                     .field("blockOffsetY", BreakFrame::y)
                     .field("blockOffsetZ", BreakFrame::z)
                     .field("oreBreaks", BreakFrame::ores)
-                    .field(archive.equals(NeuralSchemas.XRAY_V2) ? "millisBeforeOre" : "millisFromOre", BreakFrame::millis)
+                    .field("millisFromOre", BreakFrame::millis)
                     .field("blockBreaks", BreakFrame::breaks)
                     .field("playerTravel", BreakFrame::travel)
                     .field("oreTarget", f -> f.target() ? 1 : 0)
@@ -92,7 +81,6 @@ public final class XrayMiningHistory implements XrayInputAdapter {
         }
     }
 
-    @Override
     public List<Window> collectData(BlockSample event) {
         return breakBlock(event.eye(), event.previousLook(), event.velocity(), event.block(), event.ore(), event.time());
     }
@@ -129,14 +117,13 @@ public final class XrayMiningHistory implements XrayInputAdapter {
             }
         }
 
-        if (history.size() == approachBlocks) history.removeFirst();
+        if (history.size() == XrayCapture.APPROACH_BLOCKS) history.removeFirst();
         history.addLast(sample);
         lastEye = sample.eye();
         lastBreak = now;
         return ready;
     }
 
-    @Override
     public List<Window> expire(long now) {
         if (pending.isEmpty() || now - pending.getFirst().target.time() < FOLLOW_UP_NANOS) return List.of();
         List<Window> ready = new ArrayList<>();
@@ -150,14 +137,12 @@ public final class XrayMiningHistory implements XrayInputAdapter {
         }
     }
 
-    @Override
     public List<Window> finishPending() {
         List<Window> ready = new ArrayList<>(pending.size());
         while (!pending.isEmpty()) ready.add(pending.removeFirst().finish());
         return ready;
     }
 
-    @Override
     public void reset() {
         history.clear();
         pending.clear();
@@ -178,7 +163,7 @@ public final class XrayMiningHistory implements XrayInputAdapter {
 
     private static final class Pending {
         private final Sample target;
-        private final List<BreakFrame> frames = new ArrayList<>(NeuralSchemas.XRAY_V4.maximumFrames());
+        private final List<BreakFrame> frames = new ArrayList<>(XrayCapture.ROUTE.maximumFrames());
         private final List<MiningStep> path = new ArrayList<>();
         private final XrayFeatures targetFeatures;
         private int after;

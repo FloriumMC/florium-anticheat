@@ -416,7 +416,7 @@ public final class ManualReplayRepository {
         for (List<List<Double>> sample : replay.samples()) {
             // Keep archived crystal-v2 and crystal-v3 replays viewable.
             int crystalChannels = sample != null && (sample.size() == 8 || sample.size() == 20)
-                    ? sample.size() : dev.florium.anticheat.api.neural.NeuralSchemas.CRYSTAL.channels().size();
+                    ? sample.size() : dev.florium.anticheat.api.neural.CrystalCapture.TICK.channels().size();
               int expectedChannels = switch (replay.detector()) {
                   case "crystal" -> crystalChannels;
                   case "xray" -> replay.xraySampleSchema().channels().size();

@@ -1,7 +1,8 @@
 package dev.florium.anticheat.platform;
 
 import dev.florium.anticheat.FloriumAC;
-import dev.florium.anticheat.events.TickEvent;
+import dev.florium.anticheat.events.ServerTickEvent;
+import dev.florium.anticheat.checks.neural.aim.AimMLCheck;
 import dev.florium.anticheat.player.Players;
 import dev.florium.anticheat.services.PlayerSyncService;
 import lombok.experimental.UtilityClass;
@@ -18,12 +19,13 @@ public class Ticks {
     private void tick() {
         tick++;
 
-        TickEvent evt = new TickEvent(tick);
+        ServerTickEvent evt = new ServerTickEvent(tick);
         Players.all().forEach(profile -> {
             Runnable action = () -> {
                 if (!profile.getPlayer().isOnline()) return;
                 profile.getSyncState().serverTick(PlayerSyncService.now());
                 profile.run(evt);
+                AimMLCheck.endServerTick(profile);
                 if (profile.isSpectating()) {
                     if (profile.getPlayer().getLocation().getWorld() != profile.getSpectateTarget().getLocation().getWorld()) {
                         profile.getPlayer().teleport(profile.getSpectateTarget());

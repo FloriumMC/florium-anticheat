@@ -8,7 +8,7 @@ import dev.florium.anticheat.checks.Check;
 import dev.florium.anticheat.compat.common.ServerCompatibility;
 import dev.florium.anticheat.compat.common.VersionAdapter;
 import dev.florium.anticheat.events.GroundStatusEvent;
-import dev.florium.anticheat.events.TickEvent;
+import dev.florium.anticheat.events.ServerTickEvent;
 import dev.florium.anticheat.player.PlayerProfile;
 import dev.florium.anticheat.predictionengine.LatencyTracker;
 import org.bukkit.Location;
@@ -110,7 +110,7 @@ public class GhostBlockCheck extends Check {
             Location position = ground.getTo();
             if (position != null) handleMovement(position, ground.isClaimedOnGround(),
                     ground.isPositionChanged(), now);
-        } else if (event instanceof TickEvent) {
+        } else if (event instanceof ServerTickEvent) {
             prune(now, player.getWorld());
             // A stationary client may send no new coordinates while the grace period expires.
             if (lastPacketPosition != null && (lastClaimedGround || inferredGround)) {

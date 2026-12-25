@@ -1,8 +1,8 @@
 package dev.florium.anticheat.neural;
 
+import dev.florium.anticheat.api.neural.AimCapture;
 import com.google.gson.Gson;
 import dev.florium.anticheat.api.neural.NeuralSchema;
-import dev.florium.anticheat.api.neural.NeuralSchemas;
 import dev.florium.anticheat.api.neural.PassiveProfile.Entry;
 import dev.florium.anticheat.api.neural.PassiveProfile.Page;
 import dev.florium.anticheat.api.neural.PassiveProfile.Summary;
@@ -77,18 +77,16 @@ public final class PassiveProfileArchive {
         }
     }
 
-    public static void capture(PlayerProfile profile, NeuralSchema schema, List<List<Double>> channels, long now) {
+    public static void capture(PlayerProfile profile, NeuralWindow input, long now) {
         PassiveProfileArchive archive = instance;
         if (archive == null) return;
         var neural = profile.getNeural().snapshot();
         Summary summary = snapshot(profile, neural);
-        String historyKey = schema.detector() + "-model";
-        Window window = new Window(UUID.randomUUID(), now, schema.detector(), schema.version(),
-                channels.stream().map(List::copyOf).toList(),
-                neural.scoreModelIds().getOrDefault(historyKey, List.of()));
+        String historyKey = input.detector() + "-model";
+        Window window = new Window(UUID.randomUUID(), now, input.detector(), "named-v1", List.of(),
+                neural.scoreModelIds().getOrDefault(historyKey, List.of()), input.fields());
         Entry entry = new Entry(summary, window, null);
         archive.submit(() -> {
-            schema.validate(window.channels());
             Path directory = archive.directory(summary.playerName());
             write(directory.resolve(entry.fileKey() + ".pending"), entry);
             archive.saveSummary(summary);
@@ -105,7 +103,7 @@ public final class PassiveProfileArchive {
                 ? new Summary(replay.playerId(), replay.playerName(), replay.endedAt(),
                         "aim-model", Map.of("aim-model", scores))
                 : snapshot(profile);
-        NeuralSchema schema = channels.isEmpty() ? NeuralSchemas.AIM : replay.aimSampleSchema(channels.size());
+        NeuralSchema schema = channels.isEmpty() ? AimCapture.TICK : replay.aimSampleSchema(channels.size());
         Window window = new Window(replay.replayId(), replay.endedAt(), "aim", schema.version(), channels);
         archive.submit(() -> {
             String playback = encodeReplay(replay);

@@ -2,11 +2,9 @@ package dev.florium.anticheat.checks.neural;
 
 import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.api.neural.NeuralFlagBuffer;
-import dev.florium.anticheat.api.neural.NeuralSchema;
 import dev.florium.anticheat.checks.Check;
 import dev.florium.anticheat.events.CheckEvents;
 import dev.florium.anticheat.manual.ManualReviewService;
-import dev.florium.anticheat.neural.NeuralCheckRegistry;
 import dev.florium.anticheat.neural.NeuralRecording;
 import dev.florium.anticheat.neural.NeuralWindow;
 import dev.florium.anticheat.neural.PassiveProfileArchive;
@@ -163,18 +161,13 @@ public abstract class NeuralCheck extends Check {
     public record RestoreResult(int submitted, int accepted, int rejected, boolean pendingReview) { }
 
     protected final void rememberWindow(NeuralWindow window) {
-        rememberWindow(window, NeuralCheckRegistry.require(detector).schema());
-    }
-
-    protected final void rememberWindow(NeuralWindow window, NeuralSchema archive) {
         restoreBuffer.add(window);
-        if (archive == null) return;
         if (profile == null || !profile.isOnline()) return;
         if ("aim".equals(detector) && ManualReviewService.isCapturingCombat()) return;
         long now = System.currentTimeMillis();
         long next = nextPassiveCapture.get();
         if (now >= next && nextPassiveCapture.compareAndSet(next, now + TimeUnit.MINUTES.toMillis(5))) {
-            PassiveProfileArchive.capture(profile, archive, window.archivedChannels(archive), now);
+            PassiveProfileArchive.capture(profile, window, now);
         }
     }
 

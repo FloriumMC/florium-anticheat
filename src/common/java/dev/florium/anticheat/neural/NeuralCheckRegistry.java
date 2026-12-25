@@ -1,10 +1,10 @@
 package dev.florium.anticheat.neural;
 
 import dev.florium.anticheat.api.neural.NeuralSchema;
-import dev.florium.anticheat.api.neural.NeuralSchemas;
 import dev.florium.anticheat.checks.Checks;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
 import dev.florium.anticheat.checks.neural.aim.AimMLCheck;
+import dev.florium.anticheat.checks.neural.anchor.AnchorMLCheck;
 import dev.florium.anticheat.checks.neural.crystal.CrystalMLCheck;
 import dev.florium.anticheat.checks.neural.xray.XrayMLCheck;
 import dev.florium.anticheat.player.PlayerProfile;
@@ -28,9 +28,10 @@ public final class NeuralCheckRegistry {
     private static final Map<String, Definition> CHECKS = new LinkedHashMap<>();
 
     static {
-        register(new Definition("aim", "aim-model", AimMLCheck.class, NeuralSchemas.AIM, false, AimMLCheck::new));
-        register(new Definition("crystal", "crystal-model", CrystalMLCheck.class, NeuralSchemas.CRYSTAL, false, CrystalMLCheck::new));
-        register(new Definition("xray", "xray-model", XrayMLCheck.class, NeuralSchemas.XRAY, false, XrayMLCheck::new));
+        register("aim", AimMLCheck.class, AimMLCheck::new);
+        register("crystal", CrystalMLCheck.class, CrystalMLCheck::new);
+        register("xray", XrayMLCheck.class, XrayMLCheck::new);
+        register("anchor", AnchorMLCheck.class, AnchorMLCheck::new);
     }
 
     private NeuralCheckRegistry() { }
@@ -70,14 +71,14 @@ public final class NeuralCheckRegistry {
     }
 
     /** Collector for a detector already defined on the server. No positional replay layout required. */
-    public static void register(String id, Class<? extends NeuralCheck> check,
-                                Function<PlayerProfile, ? extends NeuralCheck> factory) {
+    public static <T extends NeuralCheck> void register(String id, Class<T> check,
+                                Function<PlayerProfile, T> factory) {
         register(new Definition(id, id + "-model", check, null, false, factory));
     }
 
     /** Register a collector with the standard SaaS model and scoring defaults. */
-    public static void register(String id, Class<? extends NeuralCheck> check,
-                                Function<PlayerProfile, ? extends NeuralCheck> factory,
+    public static <T extends NeuralCheck> void register(String id, Class<T> check,
+                                Function<PlayerProfile, T> factory,
                                 int maximumFrames, String... features) {
         NeuralSchema schema = NeuralSchema.custom(id, maximumFrames, List.of(features));
         register(new Definition(id, id + "-model", check, schema, true, factory));

@@ -1,11 +1,12 @@
 package dev.florium.anticheat.gui.impl;
 
+import dev.florium.anticheat.api.neural.XrayCapture;
+import dev.florium.anticheat.api.neural.CrystalCapture;
 import static dev.florium.anticheat.utils.MessageUtils.probabilityColor;
 import static dev.florium.anticheat.utils.MessageUtils.wrapColors;
 
 import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.api.neural.AimCapture;
-import dev.florium.anticheat.api.neural.NeuralSchemas;
 import dev.florium.anticheat.api.neural.PassiveProfile;
 import dev.florium.anticheat.checks.Checks;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
@@ -184,18 +185,18 @@ public final class PassiveProfileGui extends AbstractGui {
         var window = entry.window();
         var details = new ArrayList<String>();
         details.add("&7Schema &8» &f" + window.featureSchema());
-        details.add("&7Frames &8» &f" + (window.channels().isEmpty() ? 0 : window.channels().getFirst().size()));
+        details.add("&7Frames &8» &f" + window.frames());
         put(inventory, 13, Material.PAPER, "&b" + window.detector().toUpperCase(Locale.ROOT)
                 + " Window &8(&f" + (page.index() + 1) + "&7/&f" + page.total() + "&8)", details);
         if (entry.report() != null && entry.report().replay() != null) {
             put(inventory, 14, Material.ENDER_EYE, "&bWatch Replay", List.of("&7Play this combat report again"));
         }
-        if (mode.labelable() && !window.channels().isEmpty()) {
+        if (mode.labelable() && window.frames() > 0) {
             put(inventory, 15, Material.COMPASS, "&bRun ML Inference",
                     List.of("&7Show the current model's score in chat"));
             showLabelControls(inventory);
         }
-        if (mode.labelable() && window.channels().isEmpty()) {
+        if (mode.labelable() && window.frames() == 0) {
             put(inventory, DATASET_INFO, Material.BARRIER, "&cNo training data", List.of(
                     "&7This report has no captured feature window.",
                     "&7Replay and model history cannot be submitted as a dataset.",
@@ -293,7 +294,7 @@ public final class PassiveProfileGui extends AbstractGui {
             watch(viewer, entry, this);
             return;
         }
-        if (!mode.labelable() || entry.window().channels().isEmpty()) return;
+        if (!mode.labelable() || entry.window().frames() == 0) return;
         if (slot == 15) {
             try {
                 var window = entry.window();
@@ -336,12 +337,14 @@ public final class PassiveProfileGui extends AbstractGui {
         var detector = NeuralCheckRegistry.require(window.detector());
         String model = Checks.getInstances().get(detector.check()) instanceof NeuralCheck check
                 ? check.model() : "default";
+        if (window.named()) {
+            return SaasClient.inferNeural(new NeuralWindow(window.detector(), window.fields()), model, null, false);
+        }
         var schema = switch (detector.id()) {
             case "aim" -> AimCapture.readSchema(window.featureSchema());
-            case "xray" -> NeuralSchemas.XRAY_V2.version().equals(window.featureSchema()) ? NeuralSchemas.XRAY_V2
-                    : NeuralSchemas.XRAY_V4.version().equals(window.featureSchema()) ? NeuralSchemas.XRAY_V4 : NeuralSchemas.XRAY;
-            case "crystal" -> NeuralSchemas.CRYSTAL_OMNI.version().equals(window.featureSchema())
-                    ? NeuralSchemas.CRYSTAL_OMNI : NeuralSchemas.CRYSTAL;
+            case "xray" -> XrayCapture.ROUTE;
+            case "crystal" -> CrystalCapture.OMNI.version().equals(window.featureSchema())
+                    ? CrystalCapture.OMNI : CrystalCapture.TICK;
             default -> detector.schema();
         };
         if (schema == null || !schema.version().equals(window.featureSchema())) {

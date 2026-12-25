@@ -6,7 +6,7 @@ import dev.florium.anticheat.predictionengine.MovementInputState;
 import org.bukkit.Location;
 
 /**
- * One client flying-packet frame for the AimML pipeline.
+ * One movement or stationary tick for the AimML pipeline.
  *
  * <p>Unlike {@link RotationEvent}, this event is emitted even when the client
  * did not rotate. Keeping those zero-rotation frames and their timing prevents

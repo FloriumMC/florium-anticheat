@@ -1,6 +1,6 @@
 package dev.florium.anticheat.society;
 
-import dev.florium.anticheat.events.TickEvent;
+import dev.florium.anticheat.events.ServerTickEvent;
 import dev.florium.anticheat.events.UseEntityEvent;
 import dev.florium.anticheat.player.PlayerProfile;
 import dev.florium.anticheat.player.Players;
@@ -9,7 +9,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerAttemptPickupItemEvent;
 
@@ -63,7 +62,7 @@ public class Society {
     }
 
     public void event(Object event) {
-        if (event instanceof TickEvent p) {
+        if (event instanceof ServerTickEvent p) {
             if (p.tick % 5 == 0) {
                 if (!profile.isOnline()) return;
                 for (Entity ent : profile.getPlayer().getNearbyEntities(25, 25, 25)) {

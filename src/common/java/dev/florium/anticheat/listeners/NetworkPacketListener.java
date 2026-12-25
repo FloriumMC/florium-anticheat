@@ -23,7 +23,6 @@ import com.github.retrooper.packetevents.util.Vector3i;
 import com.github.retrooper.packetevents.wrapper.play.client.*;
 import com.github.retrooper.packetevents.wrapper.play.server.*;
 import dev.florium.anticheat.FloriumAC;
-import dev.florium.anticheat.checks.network.exploits.ExploitCheck;
 import dev.florium.anticheat.checks.neural.aim.AimMLCheck;
 import dev.florium.anticheat.checks.neural.aim.AimPositionHistory;
 import dev.florium.anticheat.compat.common.ServerCompatibility;
@@ -121,14 +120,6 @@ public final class NetworkPacketListener implements PacketListener {
         PlayerProfile profile = Players.getProfile(player);
         if (profile == null) return;
         var type = event.getPacketType();
-        if (type == PacketType.Play.Client.PLAYER_DIGGING && CheckEvents.isRemoteEnabled()) {
-            for (var check : profile.getChecks()) {
-                if (check.enabled && check instanceof ExploitCheck exploit && exploit.cancelAtReceipt(event)) {
-                    event.setCancelled(true);
-                    return;
-                }
-            }
-        }
 
         CapturedUse use = null;
         if (type == PacketType.Play.Client.INTERACT_ENTITY || type == PacketType.Play.Client.ATTACK) {
@@ -170,8 +161,11 @@ public final class NetworkPacketListener implements PacketListener {
                     || type == PacketType.Play.Client.HELD_ITEM_CHANGE) {
                 if (profile.getMovementCheckRunner().active()) trackItemUse(event, profile);
             } else if (type == PacketType.Play.Client.CLIENT_TICK_END) {
-                if (profile.getMovementCheckRunner().active() && hasTickEnd(event)) {
-                    profile.getMovementCheckRunner().tickEnd(event.getUser().getClientVersion());
+                if (hasTickEnd(event)) {
+                    AimMLCheck.endClientTick(profile, receivedAt);
+                    if (profile.getMovementCheckRunner().active()) {
+                        profile.getMovementCheckRunner().tickEnd(event.getUser().getClientVersion());
+                    }
                 }
             } else if (type == PacketType.Play.Client.PLAYER_INPUT) {
                 var input = new WrapperPlayClientPlayerInput(event);
@@ -282,6 +276,7 @@ public final class NetworkPacketListener implements PacketListener {
 
     private void markTeleport(PlayerProfile profile) {
         profile.getMovementCheckRunner().reset();
+        AimMLCheck.invalidateFrame(profile);
         profile.setLastTeleport(System.currentTimeMillis());
         profile.setIgnoreFirstTick(true);
     }
@@ -362,13 +357,13 @@ public final class NetworkPacketListener implements PacketListener {
                 }
             }
         }
-        if (isTeleporting) {
+        if (receivedAt - profile.getLastTeleport() < 500L) {
             AimMLCheck.invalidateFrame(profile);
         } else {
             AimMLCheck.acceptFrame(profile, new AimFrameEvent(
                     profile,
-                    aimDelta,
-                    hasRotation,
+                    isTeleporting ? Rotation.ZERO : aimDelta,
+                    hasRotation && !isTeleporting,
                     hasPosition,
                     receivedAt,
                     profile.getTo(),

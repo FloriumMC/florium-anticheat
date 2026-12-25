@@ -5,6 +5,6 @@ import lombok.Data;
 
 @Data
 @AllArgsConstructor
-public final class TickEvent {
+public final class ServerTickEvent {
     public long tick;
 }

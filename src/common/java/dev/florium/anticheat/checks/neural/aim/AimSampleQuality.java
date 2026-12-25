@@ -1,7 +1,6 @@
 package dev.florium.anticheat.checks.neural.aim;
 
 import dev.florium.anticheat.api.neural.AimCapture;
-import dev.florium.anticheat.api.neural.NeuralSchemas;
 
 import java.util.List;
 
@@ -22,7 +21,7 @@ final class AimSampleQuality {
     }
 
     static String rejectionReason(List<List<Double>> sample) {
-        if (sample == null || (sample.size() != CHANNELS && sample.size() != NeuralSchemas.AIM.channels().size())) {
+        if (sample == null || (sample.size() != CHANNELS && sample.size() != AimCapture.TICK.channels().size())) {
             return "expected an Aim tick window";
         }
         int length = sample.getFirst() == null
@@ -48,7 +47,7 @@ final class AimSampleQuality {
         int rotationFrames = 0;
         double durationMillis = 0.0D;
         for (int index = 0; index < length; index++) {
-            if (sample.size() == NeuralSchemas.AIM.channels().size()) {
+            if (sample.size() == AimCapture.TICK.channels().size()) {
                 double yawError = sample.get(AimCapture.TARGET_YAW_ERROR).get(index);
                 boolean missing = yawError == AimCapture.UNAVAILABLE_TARGET_YAW;
                 if (!AimCapture.validGeometry(missing ? 0 : 1, sample.get(2).get(index),

@@ -1,9 +1,8 @@
 package dev.florium.anticheat.checks.neural.aim;
 
-import dev.florium.anticheat.api.neural.NeuralSchemas;
+import dev.florium.anticheat.api.neural.AimCapture;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
 import dev.florium.anticheat.checks.neural.crystal.CrystalMLCheck;
-import dev.florium.anticheat.config.ConfigCache;
 import dev.florium.anticheat.events.AimFrameEvent;
 import dev.florium.anticheat.events.CheckEvents;
 import dev.florium.anticheat.events.UseEntityEvent;
@@ -31,11 +30,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class AimMLCheck extends NeuralCheck {
-    private static final long ATTACK_IDLE_MILLIS = 750L;
     private static final long SEQUENCE_GAP_MILLIS = 1_000L;
     private static final long INFERENCE_MAX_AGE_MILLIS = 5_000L;
     private static final long PRACTICE_TRACKING_MILLIS = 2_000L;
@@ -46,25 +43,33 @@ public final class AimMLCheck extends NeuralCheck {
     private final AimTickHistory<AimFrame> frames = new AimTickHistory<>();
     private final AimKinematics kinematics = new AimKinematics();
     private final AtomicLong sequenceGeneration = new AtomicLong();
-    private CompletableFuture<Void> inferenceTail = CompletableFuture.completedFuture(null);
+    private final AimInferenceQueue<SaasClient.InferenceResponse> inference = new AimInferenceQueue<>(AsyncScheduler::run);
     private AimDatasetRecording.Session recordingSession;
     private long lastFrameAt;
     private Entity practiceTarget;
     private long practiceTargetUntil;
     private final AimAttackWindow<PendingWindow> windows = new AimAttackWindow<>();
 
-    private PendingWindow lastAttack;
+    private PendingWindow beforeFirstFrame;
+    private final AimTickClock clock = new AimTickClock();
 
-    private static final class PendingWindow {
+    static final class PendingWindow {
         final int entityId;
-        final long replayAttackId;
+        final List<Long> replayAttackIds = new ArrayList<>();
+        AimDatasetRecording.Session recording;
+        boolean eligible;
+        boolean mixed;
         final AimTickHistory<AimTargetFeatures> targets = new AimTickHistory<>();
         Player target;
 
-        PendingWindow(int entityId, long replayAttackId, Player target) {
+        PendingWindow(int entityId, Player target, boolean eligible) {
             this.entityId = entityId;
-            this.replayAttackId = replayAttackId;
+            this.eligible = eligible;
             this.target = target;
+        }
+
+        void attack(long replayId) {
+            if (replayId > 0) replayAttackIds.add(replayId);
         }
 
         void append(AimFrame tick) {
@@ -84,7 +89,8 @@ public final class AimMLCheck extends NeuralCheck {
         // Checks creates one null-profile prototype to discover config.
         // Only real per-player instances belong to the live boundary registry.
         if (profile != null && profile.getPlayer() != null) {
-            INSTANCES.put(profile.getPlayer().getUniqueId(), this);
+            AimMLCheck previous = INSTANCES.put(profile.getPlayer().getUniqueId(), this);
+            if (previous != null) previous.resetPlayerState();
         }
 
         experimental = true;
@@ -94,9 +100,35 @@ public final class AimMLCheck extends NeuralCheck {
         AimMLCheck check = instance(profile);
         if (check != null && check.enabled && event != null) {
             synchronized (check.stateLock) {
+                check.clock.movement();
                 check.handleAimFrame(event);
             }
         }
+    }
+
+    public static void endServerTick(PlayerProfile profile) {
+        AimMLCheck check = instance(profile);
+        if (check == null || !check.enabled) return;
+        synchronized (check.stateLock) {
+            check.endTick(false, System.currentTimeMillis());
+        }
+    }
+
+    public static void endClientTick(PlayerProfile profile, long receivedAt) {
+        AimMLCheck check = instance(profile);
+        if (check == null || !check.enabled) return;
+        synchronized (check.stateLock) {
+            check.endTick(true, receivedAt);
+        }
+    }
+
+    // Stationary clients can omit flying packets. Sample their unchanged pose
+    // once at the tick boundary, never on top of a received movement frame.
+    private void endTick(boolean clientEnd, long now) {
+        if (!clock.needsStationaryFrame(clientEnd) || now - profile.getLastTeleport() < 500L) return;
+        Location pose = profile.getTo();
+        if (pose == null || pose.getWorld() == null) return;
+        handleAimFrame(new AimFrameEvent(profile, Rotation.ZERO, false, false, now, pose, null));
     }
 
     public static void invalidateFrame(PlayerProfile profile) {
@@ -123,6 +155,7 @@ public final class AimMLCheck extends NeuralCheck {
     public void event(Object event) {
         synchronized (stateLock) {
             if (event instanceof AimFrameEvent frame) {
+                clock.movement();
                 handleAimFrame(frame);
             } else if (event instanceof UseEntityEvent interaction && interaction.isAttack()) {
                 handleAttack(interaction);
@@ -131,7 +164,7 @@ public final class AimMLCheck extends NeuralCheck {
     }
 
     private void handleAimFrame(AimFrameEvent event) {
-        AimDatasetRecording.Session recording = currentRecording();
+        currentRecording();
         long now = event.capturedAt();
         if (lastFrameAt > 0L && (now < lastFrameAt || now - lastFrameAt > SEQUENCE_GAP_MILLIS)) {
             resetSequence();
@@ -151,14 +184,20 @@ public final class AimMLCheck extends NeuralCheck {
         }
         rememberFrame(event, delta, location);
         windows.afterMovement();
+        if (beforeFirstFrame != null) {
+            PendingWindow early = beforeFirstFrame;
+            beforeFirstFrame = null;
+            markAttack(early, early.entityId);
+            if (early.mixed) frames.getLast().mixedTargets = true;
+        }
         AimAttackWindow.Entry<PendingWindow> completed;
         while ((completed = windows.pollReady()) != null) {
-            submitWindow(recording, completed);
+            submitWindow(completed);
         }
     }
 
     private void handleAttack(UseEntityEvent event) {
-        if (event.isCancelled() || !isEligibleAttack()) return;
+        if (event.isCancelled()) return;
 
         currentRecording();
         Entity target = event.resolveTarget();
@@ -169,79 +208,104 @@ public final class AimMLCheck extends NeuralCheck {
         practiceTarget = geometryTarget != null && geometryTarget.hasMetadata("NPC") ? geometryTarget : null;
         practiceTargetUntil = lastFrameAt + PRACTICE_TRACKING_MILLIS;
         int entityId = event.getEntityId();
+
+        PendingWindow active = windows.active();
+        if (active != null) {
+            active.attack(event.getReplayAttackId());
+            active.eligible |= isEligibleAttack();
+            reserveRecording(active);
+            markAttackFrame(entityId);
+            return;
+        }
+        if (beforeFirstFrame != null) {
+            beforeFirstFrame.attack(event.getReplayAttackId());
+            beforeFirstFrame.eligible |= isEligibleAttack();
+            beforeFirstFrame.mixed |= entityId != beforeFirstFrame.entityId;
+            reserveRecording(beforeFirstFrame);
+            return;
+        }
+        PendingWindow window = new PendingWindow(entityId, geometryTarget, isEligibleAttack());
+        window.attack(event.getReplayAttackId());
+        reserveRecording(window);
+        if (frames.isEmpty()) {
+            beforeFirstFrame = window;
+            return;
+        }
+        markAttack(window, entityId);
+    }
+
+    private void reserveRecording(PendingWindow window) {
+        if (window.recording != null) return;
+        window.recording = AimDatasetRecording.reserve(profile.getPlayer().getUniqueId());
+    }
+
+    private void markAttack(PendingWindow window, int entityId) {
+        markAttackFrame(entityId);
+        windows.start(window, frames.size());
+        for (AimFrame tick : frames) window.append(tick);
+    }
+
+    private void markAttackFrame(int entityId) {
         kinematics.attack();
-        AimFrame attackFrame = frames.isEmpty() ? null : frames.getLast();
-        if (attackFrame != null) {
-            if (attackFrame.attackedEntityId != null && attackFrame.attackedEntityId != entityId) {
-                attackFrame.mixedTargets = true;
-            }
-            attackFrame.attackedEntityId = entityId;
-            if (practiceTarget != null) attackFrame.practicePosition = practicePosition(practiceTarget, attackFrame.capturedAt);
-        }
-
-        if (windows.canStart(frames.size())) {
-            PendingWindow window = new PendingWindow(entityId, event.getReplayAttackId(), geometryTarget);
-            windows.start(window, frames.size());
-            // Keep the entire prefix for the idle fallback, even if the target dies.
-            for (AimFrame tick : frames) window.append(tick);
-            lastAttack = window;
-            AsyncScheduler.later(() -> flushIdle(window), ATTACK_IDLE_MILLIS, TimeUnit.MILLISECONDS);
-        }
+        AimFrame frame = frames.getLast();
+        frame.mark(entityId);
+        if (practiceTarget != null) frame.practicePosition = practicePosition(practiceTarget, frame.capturedAt);
     }
 
-    private void flushIdle(PendingWindow expected) {
-        synchronized (stateLock) {
-            if (lastAttack != expected || instance(profile) != this || !enabled) return;
-            AimDatasetRecording.Session recording = currentRecording();
-            lastAttack = null;
-            AimAttackWindow.Entry<PendingWindow> completed;
-            while ((completed = windows.pollIdle(frames.size())) != null) {
-                submitWindow(recording, completed);
-            }
-        }
-    }
-
-    private void submitWindow(AimDatasetRecording.Session recording, AimAttackWindow.Entry<PendingWindow> entry) {
+    private void submitWindow(AimAttackWindow.Entry<PendingWindow> entry) {
         PendingWindow window = entry.attack();
-        var input = AimInputFrame.window(collectFrames(window, entry.anchor()));
-        if (recording != null) {
-            if (entry.primary()) recording.capture(input, 64);
-            if (!ConfigCache.TEST && !AimTrainingPreview.watching(profile.getPlayer().getUniqueId())) {
-                return;
+        NeuralWindow input;
+        try {
+            input = AimInputFrame.window(collectFrames(frames.snapshot(), window, entry.anchor()));
+        } catch (IllegalArgumentException invalid) {
+            if (window.recording != null) window.recording.finish(null);
+            profile.debug("&cAimML invalid window: " + invalid.getMessage());
+            return;
+        }
+        boolean primary = entry.primary() && window.eligible;
+        if (window.recording != null) {
+            try {
+                window.recording.finish(input);
+            } catch (RuntimeException failure) {
+                profile.debug("&cAimML dataset upload failed: " + failure.getMessage());
             }
         }
-        var replayInput = input.archivedChannels(NeuralSchemas.AIM);
+        var replayInput = input.archivedChannels(AimCapture.TICK);
         String rejection = AimSampleQuality.rejectionReason(replayInput);
         if (rejection != null) {
             profile.debug("&7AimML sample rejected: " + rejection);
             return;
         }
-        queueInference(input, replayInput, frames.getLast().capturedAt, recording == null && entry.primary(), window.replayAttackId);
+        queueInference(input, replayInput, frames.getLast().capturedAt, window.recording == null && recordingSession == null && primary, List.copyOf(window.replayAttackIds));
     }
 
-    private AimDatasetRecording.Session currentRecording() {
+    private void currentRecording() {
         AimDatasetRecording.Session current = AimDatasetRecording.session(profile.getPlayer().getUniqueId());
         if (recordingSession != current) {
-            resetSequence();
             resetPredictionBuffer();
             recordingSession = current;
         }
-        return current;
     }
 
     private void resetSequence() {
+        // Never join ticks across teleports or world changes. Where possible,
+        // finish from the last 32 real ticks before clearing the history.
+        AimAttackWindow.Entry<PendingWindow> entry;
+        while ((entry = windows.pollIdle(frames.size())) != null) submitWindow(entry);
+        windows.forEachPending(this::incomplete);
+        if (beforeFirstFrame != null) incomplete(beforeFirstFrame);
         frames.clear();
         kinematics.clear();
         practiceTarget = null;
         windows.clear();
-        lastAttack = null;
+        beforeFirstFrame = null;
         lastFrameAt = 0L;
-        resetInferenceQueue();
+        sequenceGeneration.incrementAndGet();
     }
 
-    private void resetInferenceQueue() {
-        sequenceGeneration.incrementAndGet();
-        inferenceTail = CompletableFuture.completedFuture(null);
+    private void incomplete(PendingWindow window) {
+        if (window.recording != null) window.recording.finish(null);
+        profile.debug("&7AimML interrupted before 32 ticks: " + frames.size());
     }
 
     private void rememberFrame(AimFrameEvent event, Rotation delta, Location location) {
@@ -330,6 +394,10 @@ public final class AimMLCheck extends NeuralCheck {
         return AimDatasetRecording.track(super.restore(cheat));
     }
 
+    public static void stopRecording(UUID playerId) {
+        AimDatasetRecording.stop(playerId);
+    }
+
     public static void clearRecordingState(UUID playerId) {
         NeuralRecording.stop(playerId);
         CrystalMLCheck.retire(playerId);
@@ -344,8 +412,8 @@ public final class AimMLCheck extends NeuralCheck {
 
     public static void clearAllRecordingState() {
         NeuralRecording.stopAll();
-        AimDatasetRecording.stopAll();
         INSTANCES.values().forEach(AimMLCheck::resetPlayerState);
+        AimDatasetRecording.stopAll();
         INSTANCES.clear();
         AimTrainingPreview.clear();
         AimPositionHistory.clear();
@@ -362,6 +430,10 @@ public final class AimMLCheck extends NeuralCheck {
                 if (playerId.equals(check.profile.getPlayer().getUniqueId())) {
                     check.resetPlayerState();
                 } else {
+                    if (check.beforeFirstFrame != null && check.beforeFirstFrame.target != null
+                            && playerId.equals(check.beforeFirstFrame.target.getUniqueId())) {
+                        check.beforeFirstFrame.target = null;
+                    }
                     check.windows.forEachPending(window -> {
                         if (window.target != null && playerId.equals(window.target.getUniqueId())) window.target = null;
                     });
@@ -382,31 +454,28 @@ public final class AimMLCheck extends NeuralCheck {
 
     private void resetPlayerState() {
         synchronized (stateLock) {
+            clock.reset();
             resetSequence();
             resetPredictionBuffer();
         }
     }
 
     private void queueInference(NeuralWindow input,
-                                List<List<Double>> replayInput, long capturedAt, boolean enforce, long replayAttackId) {
+                                List<List<Double>> replayInput, long capturedAt, boolean enforce, List<Long> replayAttackIds) {
         Player player = profile.getPlayer();
         rememberWindow(input);
 
-        if (replayAttackId > 0) ManualReviewService.captureModelSample(player.getUniqueId(), replayInput, replayAttackId);
+        for (long replayAttackId : replayAttackIds) ManualReviewService.captureModelSample(player.getUniqueId(), replayInput, replayAttackId);
         long generation = sequenceGeneration.get();
         String requestedModel = model();
-        // Serialize requests within this recording mode without blocking the scheduler on HTTP.
-        inferenceTail = inferenceTail.handle((ignored, failure) -> null).thenComposeAsync(ignored -> {
-            if (generation != sequenceGeneration.get() || !requestedModel.equals(model())
-                    || !isFreshInference(capturedAt, System.currentTimeMillis(), INFERENCE_MAX_AGE_MILLIS)) {
-                return CompletableFuture.<SaasClient.InferenceResponse>completedFuture(null);
-            }
-            return SaasClient.inferNeural(input, requestedModel, player.getUniqueId(), AimTrainingPreview.watching(player.getUniqueId()));
-        }, AsyncScheduler::run).handleAsync((response, failure) -> {
+        AimDatasetRecording.Session session = recordingSession;
+        UUID playerId = player.getUniqueId();
+        inference.submit(() -> SaasClient.inferNeural(input, requestedModel, playerId,
+                AimTrainingPreview.watching(playerId)), (response, failure) -> {
             synchronized (stateLock) {
                 if (generation != sequenceGeneration.get() || !requestedModel.equals(model())
-                        || recordingSession != AimDatasetRecording.session(player.getUniqueId())) {
-                    return null;
+                        || session != AimDatasetRecording.session(player.getUniqueId())) {
+                    return;
                 }
                 if (failure != null) {
                     profile.debug("&cAimML cloud inference failed: " + SaasClient.readableMessage(failure));
@@ -417,25 +486,24 @@ public final class AimMLCheck extends NeuralCheck {
                     if (response.ready()) {
                         profile.debug("&7AimML probability=" + response.probability()
                                 + ", threshold=" + response.threshold());
-                        applyInference(response.modelIdOr(requestedModel), response.probability(), response.threshold(), capturedAt, enforce, replayAttackId);
+                        applyInference(response.modelIdOr(requestedModel), response.probability(), response.threshold(), capturedAt, enforce, replayAttackIds);
                     } else if (response.preview() != null && response.preview().pending()) {
                         var candidate = response.preview();
                         profile.debug("&7AimML candidate probability=" + candidate.probability()
                                 + ", threshold=" + candidate.threshold());
-                        applyInference(response.modelIdOr(requestedModel), candidate.probability(), candidate.threshold(), capturedAt, false, replayAttackId);
+                        applyInference(response.modelIdOr(requestedModel), candidate.probability(), candidate.threshold(), capturedAt, false, replayAttackIds);
                     } else {
                         profile.debug("&7AimML: SaaS returned no ready model");
                     }
                 }
             }
-            return null;
-        }, AsyncScheduler::run);
+        });
     }
 
     private void applyInference(String modelId, double probability, double threshold, long capturedAt,
-                                boolean enforce, long replayAttackId) {
+                                boolean enforce, List<Long> replayAttackIds) {
         Player player = profile.getPlayer();
-        if (replayAttackId > 0) ManualReviewService.capturePrediction(player.getUniqueId(), modelId, probability, threshold, replayAttackId);
+        for (long replayAttackId : replayAttackIds) ManualReviewService.capturePrediction(player.getUniqueId(), modelId, probability, threshold, replayAttackId);
 
         boolean fresh = isFreshInference(capturedAt, System.currentTimeMillis(), INFERENCE_MAX_AGE_MILLIS);
         boolean shouldEnforce = enabled && CheckEvents.isRemoteEnabled() && profile.isOnline() && fresh && enforce;
@@ -444,7 +512,7 @@ public final class AimMLCheck extends NeuralCheck {
         String displayProbability = "&" + MessageUtils.probabilityColor(probability).asHexString()
                 + Math.round(probability * 100) + "%";
         if (flagged) {
-            if (replayAttackId > 0) ManualReviewService.captureFlag(player, probability, threshold);
+            if (!replayAttackIds.isEmpty()) ManualReviewService.captureFlag(player, probability, threshold);
             alert("probability=" + displayProbability, 1);
         }
     }
@@ -454,9 +522,8 @@ public final class AimMLCheck extends NeuralCheck {
                 && now - capturedAt <= timeout;
     }
 
-    private List<AimInputFrame> collectFrames(PendingWindow window, int anchor) {
+    static List<AimInputFrame> collectFrames(List<AimFrame> ticks, PendingWindow window, int anchor) {
         List<AimInputFrame> rows = new ArrayList<>(WINDOW_SIZE);
-        List<AimFrame> ticks = frames.snapshot();
         var targets = window.targets.snapshot();
         int from = 0, to = ticks.size();
         for (int index = 0; index < ticks.size(); index++) {
@@ -476,7 +543,7 @@ public final class AimMLCheck extends NeuralCheck {
         return rows;
     }
 
-    private static final class AimFrame {
+    static final class AimFrame {
         private final Rotation delta;
         private final boolean rotationChanged;
         private final AimKinematics.Motion motion;
@@ -489,7 +556,12 @@ public final class AimMLCheck extends NeuralCheck {
         private Integer attackedEntityId;
         private boolean mixedTargets;
 
-        private AimFrame(Rotation delta, boolean rotationChanged, AimKinematics.Motion motion,
+        void mark(int entityId) {
+            mixedTargets |= attackedEntityId != null && attackedEntityId != entityId;
+            attackedEntityId = entityId;
+        }
+
+        AimFrame(Rotation delta, boolean rotationChanged, AimKinematics.Motion motion,
                          long capturedAt, long deltaMillis, double horizontalMovement, Location location, boolean sneaking) {
             this.delta = delta;
             this.rotationChanged = rotationChanged;
@@ -502,7 +574,7 @@ public final class AimMLCheck extends NeuralCheck {
         }
     }
 
-    private Rotation sanitizeRotation(
+    static Rotation sanitizeRotation(
             Rotation delta,
             boolean rotationChanged
     ) {

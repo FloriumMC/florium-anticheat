@@ -1,11 +1,14 @@
 package dev.florium.anticheat.checks.neural.aim;
 
+import com.google.gson.stream.JsonWriter;
 import dev.florium.anticheat.neural.DatasetRecordingMessages;
 import dev.florium.anticheat.neural.NeuralWindow;
 import dev.florium.anticheat.saas.SaasClient;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -15,7 +18,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
-/** Batches labelled Aim windows for SaaS and retains unacknowledged batches for retry. */
+/** Stream Aim windows to disk and upload sealed files in order. */
 public final class AimDatasetRecording {
     private static final Map<UUID, Session> ACTIVE = new ConcurrentHashMap<>();
     private static final Set<Session> PENDING = ConcurrentHashMap.newKeySet();
@@ -31,8 +34,7 @@ public final class AimDatasetRecording {
             return;
         }
         String label = sanitizeContext(context, cheat);
-        Session next = new Session(cheat, name, batch ->
-                SaasClient.saveWindows(batch.samples, cheat, player, name, batch.id, label, null, actor));
+        Session next = new Session(player, name, cheat, label, actor, SaasClient::uploadAimRecording);
         Session previous = ACTIVE.put(player, next);
         if (previous != null) {
             previous.close();
@@ -41,6 +43,15 @@ public final class AimDatasetRecording {
 
     static Session session(UUID player) {
         return ACTIVE.get(player);
+    }
+
+    // Reserve the label at attack time. A stop or label change must not
+    // detach the post-attack ticks from the session that owns this hit.
+    static Session reserve(UUID player) {
+        return ACTIVE.computeIfPresent(player, (id, session) -> {
+            session.reserve();
+            return session;
+        });
     }
 
     public static boolean recordingCheat(UUID player) {
@@ -62,10 +73,16 @@ public final class AimDatasetRecording {
     static void stopAll() {
         List.copyOf(ACTIVE.keySet()).forEach(AimDatasetRecording::stop);
         flush().handle((result, failure) -> null).join();
+        for (Session session : PENDING) {
+            for (Part part : session.queue) {
+                System.getLogger(AimDatasetRecording.class.getName()).log(System.Logger.Level.WARNING,
+                        "Unconfirmed Aim recording retained at " + part.file);
+            }
+        }
     }
 
     public static CompletableFuture<FlushResult> flush() {
-        List<CompletableFuture<FlushResult>> uploads = PENDING.stream().map(Session::flush).toList();
+        List<CompletableFuture<FlushResult>> uploads = PENDING.stream().map(Session::flushWhenReady).toList();
         CompletableFuture<?>[] restores = RESTORE_UPLOADS.toArray(CompletableFuture[]::new);
         return CompletableFuture.allOf(uploads.toArray(CompletableFuture[]::new))
                 .thenCombine(CompletableFuture.allOf(restores), (ignored, restored) ->
@@ -85,90 +102,154 @@ public final class AimDatasetRecording {
         }
     }
 
-    record Batch(String id, List<NeuralWindow> samples) {
-    }
+    private record Part(Path file, int size) { }
 
     static final class Session {
-        private static final int MAX_BUFFERED_WINDOWS = 128;
-        private final boolean cheat;
+        private static final int WINDOWS_PER_UPLOAD = 128;
+        private final ArrayDeque<Part> queue = new ArrayDeque<>();
+        private int partSize;
+        private boolean sending;
+        private FlushResult result = EMPTY;
+        private final UUID player;
         private final String name;
-        private final Function<Batch, CompletableFuture<SaasClient.DatasetSubmission>> send;
-        private final String id = UUID.randomUUID().toString();
-        private final List<NeuralWindow> samples = new ArrayList<>();
-        private final ArrayDeque<Batch> queue = new ArrayDeque<>();
-        private int segment;
-        // Includes both the current segment and batches awaiting acknowledgement.
-        private int bufferedWindows;
+        private final boolean cheat;
+        private final String context;
+        private final SaasClient.DatasetActor actor;
+        private final Function<Path, CompletableFuture<SaasClient.DatasetSubmission>> send;
+        private Path file;
+        private JsonWriter writer;
+        private IOException writeFailure;
+        private int captured;
+        private int pendingHits;
         private boolean closed;
         private CompletableFuture<FlushResult> inFlight;
 
-        Session(boolean cheat, String name, Function<Batch, CompletableFuture<SaasClient.DatasetSubmission>> send) {
+        Session(UUID player, String name, boolean cheat, String context, SaasClient.DatasetActor actor,
+                Function<Path, CompletableFuture<SaasClient.DatasetSubmission>> send) {
+            this.player = player;
+            this.name = name == null || name.isBlank() ? "unknown" : name;
             this.cheat = cheat;
-            this.name = name;
+            this.context = context;
+            this.actor = actor;
             this.send = send;
         }
 
-        synchronized void capture(NeuralWindow window, int checkpoint) {
-            if (closed) {
-                return;
+        synchronized void reserve() {
+            if (closed) throw new IllegalStateException("Recording closed");
+            pendingHits++;
+        }
+
+        synchronized void finish(NeuralWindow window) {
+            if (pendingHits <= 0) throw new IllegalStateException("Unreserved attack");
+            try {
+                if (window != null && writeFailure == null) {
+                    append(window);
+                    captured++;
+                    if (++partSize == WINDOWS_PER_UPLOAD) {
+                        seal();
+                        if (!closed) uploadNext();
+                    }
+                    DatasetRecordingMessages.captured("aim", name, cheat, captured);
+                }
+            } catch (IOException failure) {
+                failWrite(failure);
+                DatasetRecordingMessages.failed("aim", name, failure);
+            } finally {
+                if (--pendingHits == 0 && closed) flushWhenReady();
             }
-            if (bufferedWindows >= MAX_BUFFERED_WINDOWS) {
-                throw new IllegalStateException(
-                        "Aim capture upload queue is full; retry uploads before continuing");
+        }
+
+        private void append(NeuralWindow window) throws IOException {
+            if (writer == null) {
+                file = Files.createTempFile("florium-aim-", ".json");
+                writer = new JsonWriter(Files.newBufferedWriter(file));
+                writer.beginObject().name("protocol").value(1)
+                        .name("cheat").value(cheat).name("playerId").value(player.toString())
+                        .name("playerName").value(name).name("sessionId").value(UUID.randomUUID().toString())
+                        .name("context").value(context);
+                if (actor != null) {
+                    writer.name("adminId").value(actor.id()).name("adminName").value(actor.name());
+                }
+                writer.name("samples").beginArray();
             }
-            samples.add(window);
-            bufferedWindows++;
-            PENDING.add(this);
-            int buffered = samples.size();
-            DatasetRecordingMessages.captured("aim", name, cheat, buffered);
-            if (buffered >= checkpoint) {
-                flush();
+            writer.beginObject();
+            for (var field : window.fields().entrySet()) {
+                writer.name(field.getKey()).beginArray();
+                for (double value : field.getValue()) writer.value(value);
+                writer.endArray();
             }
+            writer.endObject();
+        }
+
+        private void failWrite(IOException failure) {
+            writeFailure = failure;
+            if (writer != null) {
+                try { writer.close(); } catch (IOException ignored) { }
+                writer = null;
+            }
+            deleteFile(file);
+            file = null;
+        }
+
+        private static void deleteFile(Path file) {
+            if (file == null) return;
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException failure) {
+                System.getLogger(Session.class.getName()).log(System.Logger.Level.WARNING,
+                        "Cannot delete Aim recording " + file, failure);
+            }
+        }
+
+        private void seal() throws IOException {
+            writer.endArray().endObject();
+            writer.close();
+            queue.addLast(new Part(file, partSize));
+            writer = null;
+            file = null;
+            partSize = 0;
         }
 
         synchronized void close() {
+            if (closed) return;
             closed = true;
-            flush();
+            PENDING.add(this);
+            flushWhenReady();
         }
 
-        synchronized CompletableFuture<FlushResult> flush() {
-            if (!samples.isEmpty()) sealBatch();
-            if (inFlight != null) {
-                return inFlight;
+        synchronized CompletableFuture<FlushResult> flushWhenReady() {
+            if (!closed) return CompletableFuture.completedFuture(EMPTY);
+            if (inFlight == null) inFlight = new CompletableFuture<>();
+            var completion = inFlight;
+            if (pendingHits != 0 || completion.isDone()) return completion;
+            if (writer != null) {
+                try {
+                    seal();
+                } catch (IOException failure) {
+                    failWrite(failure);
+                    DatasetRecordingMessages.failed("aim", name, failure);
+                }
             }
-            if (queue.isEmpty()) {
-                return CompletableFuture.completedFuture(EMPTY);
-            }
-            CompletableFuture<FlushResult> completion = new CompletableFuture<>();
-            inFlight = completion;
-            uploadNext(EMPTY, completion);
+            uploadNext();
             return completion;
         }
 
-        private void sealBatch() {
-            queue.addLast(new Batch(id + "-segment-" + segment++, List.copyOf(samples)));
-            samples.clear();
-        }
-
-        private void uploadNext(FlushResult total, CompletableFuture<FlushResult> completion) {
-            Batch batch;
-            synchronized (this) {
-                batch = queue.peekFirst();
-                if (batch == null) {
-                    inFlight = null;
-                    if (samples.isEmpty()) {
-                        PENDING.remove(this);
-                    }
+        // Hold the session lock when advancing the queue. A failed file stays first for retry.
+        private void uploadNext() {
+            if (sending) return;
+            Part part = queue.peekFirst();
+            if (part == null) {
+                if (closed && pendingHits == 0) {
+                    PENDING.remove(this);
+                    if (writeFailure != null) inFlight.completeExceptionally(writeFailure);
+                    else inFlight.complete(result);
                 }
-            }
-            if (batch == null) {
-                completion.complete(total);
                 return;
             }
-
+            sending = true;
             CompletableFuture<SaasClient.DatasetSubmission> upload;
             try {
-                upload = send.apply(batch);
+                upload = send.apply(part.file);
             } catch (RuntimeException failure) {
                 upload = CompletableFuture.failedFuture(failure);
             }
@@ -180,25 +261,27 @@ public final class AimDatasetRecording {
             }).whenComplete((submission, failure) -> {
                 if (failure != null) {
                     synchronized (this) {
-                        inFlight = null;
+                        sending = false;
+                        if (closed && pendingHits == 0) {
+                            var completion = inFlight;
+                            inFlight = null;
+                            completion.completeExceptionally(failure);
+                        }
                     }
-                    try {
-                        DatasetRecordingMessages.failed("aim", name, failure);
-                    } finally {
-                        completion.completeExceptionally(failure);
-                    }
+                    DatasetRecordingMessages.failed("aim", name, failure);
                     return;
                 }
-                synchronized (this) {
-                    queue.removeFirst();
-                    bufferedWindows -= batch.samples.size();
-                }
-                int submitted = batch.samples.size();
+                deleteFile(part.file);
                 try {
-                    DatasetRecordingMessages.uploaded("aim", name, submitted, submission);
+                    DatasetRecordingMessages.uploaded("aim", name, part.size, submission);
                 } finally {
-                    uploadNext(total.plus(new FlushResult(submitted, submission.samples,
-                            submission.rejectedSamples, submission.pendingReview)), completion);
+                    synchronized (this) {
+                        queue.removeFirst();
+                        result = result.plus(new FlushResult(part.size, submission.samples,
+                                submission.rejectedSamples, submission.pendingReview));
+                        sending = false;
+                        uploadNext();
+                    }
                 }
             });
         }

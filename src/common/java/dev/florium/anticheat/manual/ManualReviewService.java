@@ -596,7 +596,7 @@ public final class ManualReviewService {
                             replay.playerId(), replay.playerName(), label.isCheat(), "manual_review",
                             replay.replayId().toString(), replay.samples(), replay, actor)
                             : replay.detector().equals("crystal")
-                            ? dev.florium.anticheat.neural.NeuralRecording.upload("crystal", replay.playerId(),replay.playerName(),label.isCheat(),
+                            ? dev.florium.anticheat.neural.NeuralRecording.upload(dev.florium.anticheat.api.neural.CrystalCapture.TICK, replay.playerId(),replay.playerName(),label.isCheat(),
                             "manual_review",replay.replayId().toString(),replay.samples(),replay, actor)
                             : SaasClient.saveManualSession(
                                     replay.samples(),

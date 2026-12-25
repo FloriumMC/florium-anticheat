@@ -68,6 +68,16 @@ public final class NeuralRecording {
         }
     }
 
+    /** Bind a delayed window to the recording active at the triggering event. */
+    public static java.util.function.Consumer<NeuralWindow> delayedCapture(UUID player, String detector) {
+        Session session = ACTIVE.get(new RecordingKey(player, detector));
+        if (session == null) return null;
+        return window -> {
+            if (!detector.equals(window.detector())) throw new IllegalArgumentException("Wrong detector");
+            session.enqueue(window, null);
+        };
+    }
+
     public static void capture(UUID player, NeuralWindow window, ManualReplay replay) {
         Session session = ACTIVE.get(new RecordingKey(player, window.detector()));
         if (session != null) session.add(window, replay);
@@ -81,12 +91,6 @@ public final class NeuralRecording {
     }
 
     /** Compatibility with previously saved positional manual replays. */
-    public static CompletableFuture<SaasClient.DatasetSubmission> upload(
-            String detector, UUID player, String name, boolean cheat, String context, String session,
-            List<List<List<Double>>> windows, ManualReplay replay, SaasClient.DatasetActor actor) {
-        return upload(NeuralCheckRegistry.require(detector).schema(), player, name, cheat, context, session, windows, replay, actor);
-    }
-
     public static CompletableFuture<SaasClient.DatasetSubmission> upload(
             NeuralSchema schema, UUID player, String name, boolean cheat, String context, String session,
             List<List<List<Double>>> windows, ManualReplay replay, SaasClient.DatasetActor actor) {
@@ -141,10 +145,14 @@ public final class NeuralRecording {
         }
 
         synchronized void add(NeuralWindow data, ManualReplay replay) {
-            if (closed) return;
+            if (!closed) enqueue(data, replay);
+        }
+
+        synchronized void enqueue(NeuralWindow data, ManualReplay replay) {
             if (windows.size() >= 128) {
                 throw new IllegalStateException("Neural capture upload queue is full; retry uploads before continuing");
             }
+            if (closed) PENDING.add(this);
             windows.addLast(new Window(data, replay, run + "-segment-" + segment++));
             captured++;
             DatasetRecordingMessages.captured(key.detector(), name, cheat, captured);

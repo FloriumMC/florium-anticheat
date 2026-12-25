@@ -1,14 +1,12 @@
 package dev.florium.anticheat.checks.neural.xray;
 
-import dev.florium.anticheat.api.neural.NeuralSchema;
-import dev.florium.anticheat.api.neural.NeuralSchemas;
+import dev.florium.anticheat.api.neural.XrayCapture;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
-import dev.florium.anticheat.events.TickEvent;
+import dev.florium.anticheat.events.ServerTickEvent;
 import dev.florium.anticheat.manual.ManualReplay;
 import dev.florium.anticheat.manual.ManualReviewService;
 import dev.florium.anticheat.neural.NeuralRecording;
 import dev.florium.anticheat.player.PlayerProfile;
-import dev.florium.anticheat.saas.SaasClient;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -22,8 +20,7 @@ import java.util.UUID;
 /** Mining before and after a vein discovery, collected from completed block breaks. */
 public final class XrayMLCheck extends NeuralCheck {
     private static final int VEINS_PER_WINDOW = 3;
-    private XrayInputAdapter history = XrayMiningHistory.v4(VEINS_PER_WINDOW);
-    private NeuralSchema archive = NeuralSchemas.XRAY_V4;
+    private final XrayMiningHistory history = new XrayMiningHistory(VEINS_PER_WINDOW);
     public record CompletedBlockBreak(BlockBreakEvent event) { }
     private Location previousTickPosition;
     private long previousTick = -1;
@@ -43,7 +40,7 @@ public final class XrayMLCheck extends NeuralCheck {
 
     @Override
     public synchronized void event(Object event) {
-        if (event instanceof TickEvent tick) {
+        if (event instanceof ServerTickEvent tick) {
             rememberPosition(tick.getTick());
         } else if (event instanceof CompletedBlockBreak completed) {
             onBlockBreak(completed.event());
@@ -77,15 +74,6 @@ public final class XrayMLCheck extends NeuralCheck {
                 || !canSample(player)) {
             return;
         }
-        // Old checkpoints require a different event boundary (each ore instead of each vein).
-        boolean legacy = !NeuralRecording.recording(player.getUniqueId(), detector()) && SaasClient.legacyMining(model());
-        if (legacy != archive.equals(NeuralSchemas.XRAY_V2)) {
-            archive = legacy ? NeuralSchemas.XRAY_V2 : NeuralSchemas.XRAY_V4;
-            history = legacy ? new XrayV2MiningHistory() : XrayMiningHistory.v4(VEINS_PER_WINDOW);
-            invalidatePrediction();
-            lastFeatures = null;
-        }
-
         Location eye = player.getEyeLocation();
         Location blockCenter = event.getBlock().getLocation().add(.5, .5, .5);
         var velocity = player.getVelocity();
@@ -98,8 +86,8 @@ public final class XrayMLCheck extends NeuralCheck {
     private void publish(List<XrayMiningHistory.Window> windows) {
         for (var window : windows) {
             lastFeatures = window.targetFeatures();
-            var input = window.input(archive);
-            var layout = archive;
+            var input = window.input();
+            var layout = XrayCapture.ROUTE;
             var channels = input.archivedChannels(layout);
             Player player = profile.getPlayer();
             long capturedAt = System.currentTimeMillis();
@@ -107,7 +95,7 @@ public final class XrayMLCheck extends NeuralCheck {
                 NeuralRecording.capture(player.getUniqueId(), input,
                         replay(player, window, channels, capturedAt, layout.version(), ManualReplay.Prediction.empty()));
             } else {
-                rememberWindow(input, layout);
+                rememberWindow(input);
                 queuePrediction(input, (model, result) -> {
                     if (applyPrediction(model, result)) {
                         var prediction = new ManualReplay.Prediction(1, result.probability(),
@@ -143,7 +131,7 @@ public final class XrayMLCheck extends NeuralCheck {
 
     @Override
     protected int maxPendingPredictions() {
-        return NeuralSchemas.XRAY_CONTEXT_BLOCKS;
+        return XrayCapture.CONTEXT_BLOCKS;
     }
 
     private boolean canSample(Player player) {

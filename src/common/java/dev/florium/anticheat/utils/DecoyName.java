@@ -1,8 +1,8 @@
-package dev.florium.anticheat.checks.network;
+package dev.florium.anticheat.utils;
 
 import java.util.concurrent.ThreadLocalRandom;
 
-final class DecoyName {
+public final class DecoyName {
     private static final String[] PREFIXES = {
             "Ash", "Blue", "Cloud", "Dust", "Echo", "Frost", "Grey", "Ice",
             "Iron", "Jade", "Mint", "Night", "Nova", "Oak", "Red", "Sky"
@@ -14,7 +14,7 @@ final class DecoyName {
 
     private DecoyName() {}
 
-    static String next() {
+    public static String next() {
         var random = ThreadLocalRandom.current();
         return PREFIXES[random.nextInt(PREFIXES.length)]
                 + SUFFIXES[random.nextInt(SUFFIXES.length)] + random.nextInt(10_000);

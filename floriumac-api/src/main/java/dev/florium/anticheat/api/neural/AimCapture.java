@@ -16,6 +16,15 @@ public final class AimCapture {
     public static final int GEOMETRY_VALID = 16;
     public static final int TRACKING_CHANNELS = 17;
 
+    public static final NeuralSchema TICK = new NeuralSchema("aim", "aim-tick-v9", List.of(
+            "deltaYaw", "deltaPitch", "targetValid", "attackPhase", "deltaMillis", "distance",
+            "actorHorizontalMovement", "targetHorizontalMovement", "rotationChanged",
+            "ticksSinceAttack", "accelYaw", "accelPitch",
+            "targetYawError", "targetPitchError", "targetYawStep", "targetPitchStep"), 32);
+    public static final NeuralSchema NANO = new NeuralSchema("aim", "aim-nano-v1", List.of(
+            "deltaYaw", "deltaPitch", "attackPhase",
+            "ticksSinceAttack", "accelYaw", "accelPitch"), 32);
+
     private static final NeuralSchema AIM_V6 = new NeuralSchema("aim", "aim-tick-v6", List.of(
             "deltaYaw", "deltaPitch", "hitboxYawError", "hitboxPitchError",
             "targetValid", "attackPhase", "deltaMillis", "distance",
@@ -35,8 +44,8 @@ public final class AimCapture {
     private AimCapture() { }
 
     public static NeuralSchema readSchema(String version) {
-        if (NeuralSchemas.AIM.version().equals(version)) return NeuralSchemas.AIM;
-        if (NeuralSchemas.AIM_NANO.version().equals(version)) return NeuralSchemas.AIM_NANO;
+        if (TICK.version().equals(version)) return TICK;
+        if (NANO.version().equals(version)) return NANO;
         if (AIM_V8.version().equals(version)) return AIM_V8;
         if (AIM_V7.version().equals(version)) return AIM_V7;
         if (AIM_V6.version().equals(version)) return AIM_V6;
@@ -52,12 +61,12 @@ public final class AimCapture {
     }
 
     public static NeuralSchema storageSchema(NeuralSchema capture) {
-        return NeuralSchemas.AIM.equals(capture) ? AIM_V8 : capture;
+        return TICK.equals(capture) ? AIM_V8 : capture;
     }
 
     /** The caller validates the wire shape before conversion. */
     public static List<List<Double>> toStorage(NeuralSchema capture, List<List<Double>> channels) {
-        if (!NeuralSchemas.AIM.equals(capture)) return channels;
+        if (!TICK.equals(capture)) return channels;
         var stored = new ArrayList<>(channels);
         var yawErrors = new ArrayList<>(channels.get(TARGET_YAW_ERROR));
         var geometry = new ArrayList<Double>(yawErrors.size());

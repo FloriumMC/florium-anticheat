@@ -15,11 +15,12 @@ import dev.florium.anticheat.api.events.FloriumFlagEvent;
 import dev.florium.anticheat.checks.Check;
 import dev.florium.anticheat.checks.neural.aim.AimDatasetRecording;
 import dev.florium.anticheat.config.ConfigCache;
-import dev.florium.anticheat.events.TickEvent;
+import dev.florium.anticheat.events.ServerTickEvent;
 import dev.florium.anticheat.events.UseEntityEvent;
 import dev.florium.anticheat.network.packets.FakeEntityIdAllocator;
 import dev.florium.anticheat.network.packets.PacketEntityPackets;
 import dev.florium.anticheat.player.PlayerProfile;
+import dev.florium.anticheat.utils.DecoyName;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 
@@ -27,8 +28,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 
-public class DecoyInteractionCheck extends Check {
-    public DecoyInteractionCheck(PlayerProfile profile) {
+public class AntibotCheck extends Check {
+    public AntibotCheck(PlayerProfile profile) {
         super(profile, "fake_player", Category.NETWORK, "Network (antibot)", "Detects attacks against a simulated player");
         localCfg.put("timeout_ms", 5000);
         localCfg.put("trigger_checks", List.of(
@@ -114,7 +115,7 @@ public class DecoyInteractionCheck extends Check {
                         new WrapperPlayServerSpawnWeatherEntity(e).getEntityId()
                 );
             }
-        } else if (event instanceof TickEvent e) {
+        } else if (event instanceof ServerTickEvent e) {
             Player local = profile.getPlayer();
 
             if (fakeId == -1 && profile.pendingBot) {

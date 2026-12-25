@@ -9,11 +9,9 @@ import dev.florium.anticheat.checks.combat.aim.AimGcdCheck;
 import dev.florium.anticheat.checks.combat.attack.CriticalStepCheck;
 import dev.florium.anticheat.checks.combat.attack.HitboxesCheck;
 import dev.florium.anticheat.checks.combat.attack.WallAttackCheck;
+import dev.florium.anticheat.checks.movement.BaritoneCheck;
 import dev.florium.anticheat.checks.movement.GhostBlockCheck;
-import dev.florium.anticheat.checks.movement.PredictionCheck;
-import dev.florium.anticheat.checks.movement.RotationPatternCheck;
 import dev.florium.anticheat.checks.network.*;
-import dev.florium.anticheat.checks.network.exploits.ExploitCheck;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
 import dev.florium.anticheat.compat.common.ServerCompatibility;
 import dev.florium.anticheat.neural.NeuralCheckRegistry;
@@ -48,14 +46,13 @@ public class Checks {
     private List<Function<PlayerProfile, Check>> createFactories() {
         List<Function<PlayerProfile, Check>> result = new ArrayList<>();
         result.addAll(List.of(
-                RotationPatternCheck::new,
+                BaritoneCheck::new,
                 SprintTimingCheck::new,
                 WallAttackCheck::new,
                 TimerCheck::new,
 //                InventoryMovementCheck::new,
                 TickSwapCheck::new,
-                DecoyInteractionCheck::new,
-                ExploitCheck::new,
+                AntibotCheck::new,
 //                InteractCheck::new,
                 AimGcdCheck::new,
                 GhostBlockCheck::new,

@@ -894,7 +894,7 @@ public final class ManualCaptureService {
             List<List<Double>> sample
     ) {
         try {
-            dev.florium.anticheat.api.neural.NeuralSchemas.AIM.validate(sample);
+            dev.florium.anticheat.api.neural.AimCapture.TICK.validate(sample);
         } catch (IllegalArgumentException invalid) {
             return null;
         }

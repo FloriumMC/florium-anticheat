@@ -29,7 +29,20 @@ public final class PassiveProfile {
                           String activeModel, Map<String, List<Double>> models) { }
 
     public record Window(UUID id, long capturedAt, String detector, String featureSchema,
-                         List<List<Double>> channels, List<String> scoreModelIds) {
+                         List<List<Double>> channels, List<String> scoreModelIds,
+                         Map<String, List<Double>> fields) {
+        public Window(UUID id, long capturedAt, String detector, String featureSchema,
+                      List<List<Double>> channels, List<String> scoreModelIds) {
+            this(id, capturedAt, detector, featureSchema, channels, scoreModelIds, null);
+        }
+
+        public boolean named() { return fields != null; }
+
+        public int frames() {
+            if (named()) return fields.isEmpty() ? 0 : fields.values().iterator().next().size();
+            return channels.isEmpty() ? 0 : channels.getFirst().size();
+        }
+
         public Window(UUID id, long capturedAt, String detector, String featureSchema, List<List<Double>> channels) {
             this(id, capturedAt, detector, featureSchema, channels, List.of());
         }

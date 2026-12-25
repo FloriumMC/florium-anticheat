@@ -1,10 +1,10 @@
 package dev.florium.anticheat.checks.neural.crystal;
 
-import dev.florium.anticheat.api.neural.NeuralSchemas;
+import dev.florium.anticheat.api.neural.CrystalCapture;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
 import dev.florium.anticheat.checks.neural.crystal.adapters.CrystalMotion;
 import dev.florium.anticheat.events.RotationEvent;
-import dev.florium.anticheat.events.TickEvent;
+import dev.florium.anticheat.events.ServerTickEvent;
 import dev.florium.anticheat.events.UseEntityEvent;
 import dev.florium.anticheat.geometry.MathUtil;
 import dev.florium.anticheat.manual.ManualReplay;
@@ -33,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** CrystalML: сбор действий, запись окон и оценка новых атак. */
 public final class CrystalMLCheck extends NeuralCheck {
-    private static final int WINDOW_SIZE = NeuralSchemas.CRYSTAL.maximumFrames();
+    private static final int WINDOW_SIZE = CrystalCapture.TICK.maximumFrames();
     private static final int PRE_ACTION_TICKS = WINDOW_SIZE / 2 - 1;
     private static final long ACTION_TIMEOUT_NANOS = 2_000_000_000L;
     private static final Map<UUID, CrystalMLCheck> INSTANCES = new ConcurrentHashMap<>();
@@ -138,7 +138,7 @@ public final class CrystalMLCheck extends NeuralCheck {
     @Override
     public synchronized void event(Object event) {
         // Packet observations and unrelated checks cannot produce crystal samples.
-        if (!(event instanceof RotationEvent || event instanceof TickEvent
+        if (!(event instanceof RotationEvent || event instanceof ServerTickEvent
                 || event instanceof PlayerInteractEvent || event instanceof UseEntityEvent)) return;
         Player player = profile.getPlayer();
         updatePlayerContext(player);
@@ -148,7 +148,7 @@ public final class CrystalMLCheck extends NeuralCheck {
             motion.rotate(delta.yaw(), delta.pitch(), rotation.getTo().yaw(), rotation.getTo().pitch(), now);
             return;
         }
-        if (event instanceof TickEvent tick) {
+        if (event instanceof ServerTickEvent tick) {
             if (lastTick != -1 && tick.getTick() <= lastTick) return;
             if (lastTick != -1 && tick.getTick() != lastTick + 1) reset();
             lastTick = tick.getTick();
@@ -347,7 +347,7 @@ public final class CrystalMLCheck extends NeuralCheck {
         return new ManualReplay(
                 ManualReplay.CURRENT_SCHEMA_VERSION, UUID.randomUUID(), playerId, playerName,
                 replayTarget, "Crystal", capturedAt, capturedAt + offset, worldName,
-                List.copyOf(frames), List.copyOf(actions), List.of(input.archivedChannels(NeuralSchemas.CRYSTAL)),
+                List.copyOf(frames), List.copyOf(actions), List.of(input.archivedChannels(CrystalCapture.TICK)),
                 ManualReplay.Prediction.empty(), ManualReplay.InventorySnapshot.empty(), "crystal");
     }
 
