@@ -5,6 +5,7 @@ import dev.florium.anticheat.player.PlayerProfile;
 import dev.florium.anticheat.player.Players;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Mob;
 
 import java.util.UUID;
 
@@ -52,7 +53,7 @@ record AimTargetFeatures(double distance, double horizontalMovement, Location lo
             return new AimTargetFeatures(distance, movement, target, capturedAt, false, 0, 0, 0, 0, 0, 0);
         }
         double eyeHeight = attackerSneaking ? 1.27D : 1.62D;
-        double targetHeight = snapshot != null && snapshot.sneaking() ? 0.75D : 0.90D;
+        double targetHeight = entity instanceof Mob ? entity.getHeight() * 0.5D : snapshot.sneaking() ? 0.75D : 0.90D;
         double bearingYaw = MathUtil.yawTo(dx, dz);
         double bearingPitch = MathUtil.pitchTo(target.getY() + targetHeight - attacker.getY() - eyeHeight, horizontal);
         double yawError = MathUtil.wrapDegrees(bearingYaw - attacker.getYaw());

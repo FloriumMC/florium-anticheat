@@ -174,13 +174,18 @@ public class Checks {
     }
 
     void registerLocalRule(Check check) {
+        if (check.definition == null) check.definition = CheckConfig.definition(check);
         localRules.put(check.label, rule(check));
     }
 
     private Rule rule(Check check) {
+        var parameters = new TreeMap<String, Object>();
+        for (String key : check.definition.parameters().keySet()) {
+            parameters.put(key, check.getConfig().get(key));
+        }
         return new Rule(check.enabled, Math.max(-1, check.vlLimit), Math.clamp(check.decreaseDamage, 0, 100),
                 check.actions, check instanceof NeuralCheck neural ? neural.flagBufferLimit() : null,
-                check instanceof NeuralCheck neural ? neural.model() : null);
+                check instanceof NeuralCheck neural ? neural.model() : null, parameters);
     }
 
     public void detected(String id) {
@@ -193,7 +198,7 @@ public class Checks {
             Rule local = localRules.get(check.label);
             if (local == null) continue;
             var count = detections.get(check.label);
-            snapshot.put(check.label, new ServerReport.Check(count == null ? 0 : count.sum(), rule(check), local.model()));
+            snapshot.put(check.label, new ServerReport.Check(count == null ? 0 : count.sum(), rule(check), local.model(), check.definition));
         }
         var runtime = Runtime.getRuntime();
         return new ServerReport(online, capacity, tps, java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime() / 1000,
@@ -208,9 +213,19 @@ public class Checks {
             if (local == null) continue;
             Rule remote = settings.rules().get(check.label);
             Rule next = remote == null ? local : remote;
+            if (remote != null) {
+                // Old panel settings may omit new options or refer to a different plugin version.
+                var merged = new HashMap<>(local.options());
+                check.definition.parameters().forEach((key, parameter) -> {
+                    Object value = remote.options().get(key);
+                    if (parameter.accepts(value)) merged.put(key, value);
+                });
+                next = remote.withParameters(merged);
+            }
             if (next.model() == null && local.model() != null) next = next.withModel(local.model());
             if (next.equals(rule(check)) && !next.actions().contains("[local]")) continue;
             var params = new HashMap<>(check.getConfig());
+            params.putAll(next.options());
             check.setActions(next.actions(), allowedCommands, remote == null);
             check.enabled = next.enabled();
             check.vlLimit = next.vlLimit();

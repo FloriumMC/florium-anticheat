@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
-/** One 32-tick window per action burst; further actions mark ticks inside the open window. */
+/** One 32-packet window per action burst; further actions mark ticks inside the open window. */
 final class AnchorHistory {
     static final int WINDOW = 32;
     static final int PRE_ROLL = WINDOW / 2;
@@ -39,7 +39,7 @@ final class AnchorHistory {
     void add(Tick tick) {
         if (pending.isEmpty()) {
             if (!tick.actions().isEmpty()) {
-                pending.addAll(preRoll(tick));
+                pending.addAll(history);
                 pending.add(tick);
                 capture = captureOf(tick);
             }
@@ -64,20 +64,6 @@ final class AnchorHistory {
             if (action.capture() != null) return action.capture();
         }
         return null;
-    }
-
-    private List<Tick> preRoll(Tick trigger) {
-        // At login or after a teleport hold the earliest pose for missing pre-roll.
-        // Never repeat actions or reuse history from the previous location.
-        var ticks = new ArrayList<Tick>(PRE_ROLL + 1);
-        ticks.addAll(history);
-        if (ticks.size() < PRE_ROLL) {
-            Tick pose = ticks.isEmpty() ? trigger : ticks.getFirst();
-            Tick idle = new Tick(pose.eye(), pose.yaw(), pose.pitch(), 0, 0,
-                    255, false, List.of(), false);
-            while (ticks.size() < PRE_ROLL) ticks.add(0, idle);
-        }
-        return ticks;
     }
 
     private void remember(Tick tick) {

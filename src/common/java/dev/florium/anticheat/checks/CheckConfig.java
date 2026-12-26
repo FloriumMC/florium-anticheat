@@ -1,6 +1,8 @@
 package dev.florium.anticheat.checks;
 
 import dev.florium.anticheat.api.config.CheckAction;
+import dev.florium.anticheat.api.config.ServerReport;
+import dev.florium.anticheat.api.config.ServerReport.Parameter;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -15,7 +17,28 @@ import java.util.logging.Logger;
 final class CheckConfig {
     private CheckConfig() {}
 
+    // Discover only constructor defaults, never arbitrary keys or private actions from YAML.
+    static ServerReport.Definition definition(Check check) {
+        var fields = new TreeMap<String, Parameter>();
+        check.getConfig().forEach((key, value) -> {
+            if (key.equals("buffer_limit") || key.equals("model")) return;
+            var kind = switch (value) {
+                case Boolean ignored -> Parameter.Kind.BOOLEAN;
+                case Integer ignored -> Parameter.Kind.INTEGER;
+                case Number ignored -> Parameter.Kind.NUMBER;
+                case String ignored -> Parameter.Kind.TEXT;
+                case List<?> ignored -> Parameter.Kind.STRINGS;
+                default -> null;
+            };
+            if (kind == null) return;
+            var field = check.settingDetails.getOrDefault(key, new Parameter(key, kind, null, null));
+            if (field.accepts(value)) fields.put(key, field);
+        });
+        return new ServerReport.Definition(check.name, check.category.name(), check.desc, fields);
+    }
+
     static void load(Check check, YamlConfiguration cfg, List<String> allowedCommands, Logger logger) {
+        check.definition = definition(check);
         ConfigurationSection section = cfg.getConfigurationSection(check.label);
         if (section == null) {
             section = cfg.createSection(check.label);
@@ -44,7 +67,13 @@ final class CheckConfig {
                 if (!section.contains(key)) {
                     section.set(key, entry.getValue());
                 }
-                settings.put(key, section.get(key));
+                Object value = section.get(key);
+                var field = check.definition.parameters().get(key);
+                if (field != null && !field.accepts(value)) {
+                    logger.warning("Invalid checks.yml parameter " + check.label + "." + key + ", using default");
+                    value = entry.getValue();
+                }
+                settings.put(key, value);
             }
         }
         settings.put("actions", actions);

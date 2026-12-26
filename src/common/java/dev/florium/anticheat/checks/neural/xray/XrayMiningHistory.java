@@ -1,6 +1,7 @@
 package dev.florium.anticheat.checks.neural.xray;
 
 import dev.florium.anticheat.api.neural.XrayCapture;
+import dev.florium.anticheat.events.MovementFrameEvent;
 import dev.florium.anticheat.geometry.MathUtil;
 import dev.florium.anticheat.manual.ManualReplay;
 import dev.florium.anticheat.neural.NeuralWindow;
@@ -17,8 +18,7 @@ import java.util.concurrent.TimeUnit;
 public final class XrayMiningHistory {
     private static final int CONTEXT_BLOCKS = XrayCapture.CONTEXT_BLOCKS;
     private static final int MAX_VEIN_BLOCKS = 30;
-    static final long FOLLOW_UP_NANOS = TimeUnit.SECONDS.toNanos(20);
-    private static final long IDLE_NANOS = TimeUnit.MINUTES.toNanos(1);
+    private static final long IDLE_MILLIS = TimeUnit.MINUTES.toMillis(1);
 
     private final int veinsPerWindow;
     private final Deque<Sample> history = new ArrayDeque<>();
@@ -26,7 +26,11 @@ public final class XrayMiningHistory {
     private final Deque<Long> veinCutoffs = new ArrayDeque<>();
     private final Deque<Location> veinBlocks = new ArrayDeque<>();
     private String veinOre;
-    private long breakIndex;
+    private long packetIndex;
+    private Location lastBlock;
+    private int breaks, ores;
+    private record Discovery(Location block, long cutoff) {}
+    private final List<Discovery> discoveries = new ArrayList<>();
     private long lastOreIndex;
     private Location lastEye;
     private long lastBreak;
@@ -37,8 +41,6 @@ public final class XrayMiningHistory {
         }
         this.veinsPerWindow = veinsPerWindow;
     }
-
-    public record BlockSample(Location eye, Location previousLook, Vector velocity, Location block, String ore, long time) { }
 
     public record Window(List<BreakFrame> frames, XrayFeatures targetFeatures, List<MiningStep> path) {
         NeuralWindow input() {
@@ -81,60 +83,52 @@ public final class XrayMiningHistory {
         }
     }
 
-    public List<Window> collectData(BlockSample event) {
-        return breakBlock(event.eye(), event.previousLook(), event.velocity(), event.block(), event.ore(), event.time());
-    }
-
-    public List<Window> breakBlock(Location eye, Location previousLook, Vector velocity,
-                                   Location block, String ore, long now) {
-        if (lastEye != null && (lastEye.getWorld() != eye.getWorld() || now < lastBreak)) reset();
-        List<Window> ready = new ArrayList<>();
-        collectExpired(now, ready);
-        if (lastEye != null && now - lastBreak > IDLE_NANOS) reset();
-
-        long index = ++breakIndex;
-        boolean oreBreak = ore != null;
-        double travel = lastEye == null ? 0 : MathUtil.distance(lastEye, eye);
-        var sample = new Sample(index, now, eye.clone(), previousLook.clone(), velocity.clone(),
-                block.clone(), oreBreak, travel);
-
-        if (oreBreak) {
-            if (!ore.equals(veinOre) || veinBlocks.stream().noneMatch(previous -> adjacent(previous, block))) {
-                veinOre = ore;
-                veinBlocks.clear();
-                veinCutoffs.addLast(lastOreIndex);
-                if (veinCutoffs.size() > veinsPerWindow) veinCutoffs.removeFirst();
-                if (pending.size() == CONTEXT_BLOCKS) ready.add(pending.removeFirst().finish());
-                pending.addLast(new Pending(sample, history, veinCutoffs.getFirst()));
-            }
-            if (veinBlocks.size() == MAX_VEIN_BLOCKS) veinBlocks.removeFirst();
-            veinBlocks.addLast(sample.block());
-            lastOreIndex = index;
-        } else {
-            for (var window : pending) window.append(sample);
-            while (!pending.isEmpty() && pending.getFirst().complete()) {
-                ready.add(pending.removeFirst().finish());
-            }
+    /** Breaks annotate the next packet. Even several completed breaks cannot advance the clock. */
+    void recordBreak(Location block, String ore, long now) {
+        if (lastBreak != 0 && now - lastBreak > IDLE_MILLIS) {
+            veinBlocks.clear();
+            veinCutoffs.clear();
+            veinOre = null;
+            lastOreIndex = 0;
         }
-
-        if (history.size() == XrayCapture.APPROACH_BLOCKS) history.removeFirst();
-        history.addLast(sample);
-        lastEye = sample.eye();
         lastBreak = now;
-        return ready;
+        lastBlock = block.clone();
+        breaks++;
+        if (ore == null) return;
+        ores++;
+        if (!ore.equals(veinOre) || veinBlocks.stream().noneMatch(previous -> adjacent(previous, block))) {
+            veinOre = ore;
+            veinBlocks.clear();
+            veinCutoffs.addLast(lastOreIndex);
+            if (veinCutoffs.size() > veinsPerWindow) veinCutoffs.removeFirst();
+            if (discoveries.size() < CONTEXT_BLOCKS) discoveries.add(new Discovery(lastBlock, veinCutoffs.getFirst()));
+        }
+        if (veinBlocks.size() == MAX_VEIN_BLOCKS) veinBlocks.removeFirst();
+        veinBlocks.addLast(lastBlock);
+        lastOreIndex = packetIndex + 1;
     }
 
-    public List<Window> expire(long now) {
-        if (pending.isEmpty() || now - pending.getFirst().target.time() < FOLLOW_UP_NANOS) return List.of();
-        List<Window> ready = new ArrayList<>();
-        collectExpired(now, ready);
-        return ready;
-    }
-
-    private void collectExpired(long now, List<Window> ready) {
-        while (!pending.isEmpty() && now - pending.getFirst().target.time() >= FOLLOW_UP_NANOS) {
+    List<Window> movement(MovementFrameEvent movement, double eyeHeight, Vector velocity) {
+        var eye = movement.eye(eyeHeight);
+        if (lastEye != null && (lastEye.getWorld() != eye.getWorld()
+                || movement.capturedAt() < history.getLast().time())) reset();
+        double travel = lastEye == null ? 0 : MathUtil.distance(lastEye, eye);
+        var sample = new Sample(++packetIndex, movement, eye, velocity.clone(), lastBlock, ores, breaks, travel);
+        lastEye = eye;
+        for (var window : pending) window.append(sample);
+        List<Window> ready = pending.isEmpty() || !pending.getFirst().complete() ? List.of() : new ArrayList<>();
+        while (!pending.isEmpty() && pending.getFirst().complete()) {
             ready.add(pending.removeFirst().finish());
         }
+        for (var target : discoveries) {
+            pending.addLast(new Pending(sample, target.block(), history, target.cutoff()));
+        }
+        discoveries.clear();
+        lastBlock = null;
+        breaks = ores = 0;
+        if (history.size() == XrayCapture.APPROACH_BLOCKS) history.removeFirst();
+        history.addLast(sample);
+        return ready;
     }
 
     public List<Window> finishPending() {
@@ -149,7 +143,10 @@ public final class XrayMiningHistory {
         veinBlocks.clear();
         veinCutoffs.clear();
         veinOre = null;
-        breakIndex = 0;
+        packetIndex = 0;
+        discoveries.clear();
+        lastBlock = null;
+        breaks = ores = 0;
         lastOreIndex = 0;
         lastEye = null;
         lastBreak = 0;
@@ -162,27 +159,30 @@ public final class XrayMiningHistory {
     }
 
     private static final class Pending {
-        private final Sample target;
+        private final Location target;
+        private final long time;
         private final List<BreakFrame> frames = new ArrayList<>(XrayCapture.ROUTE.maximumFrames());
         private final List<MiningStep> path = new ArrayList<>();
         private final XrayFeatures targetFeatures;
         private int after;
 
-        private Pending(Sample target, Deque<Sample> history, long cutoff) {
+        private Pending(Sample anchor, Location target, Deque<Sample> history, long cutoff) {
             this.target = target;
+            time = anchor.time();
             for (Sample sample : history) {
                 if (sample.index() > cutoff) {
-                    frames.add(sample.frame(target, false));
-                    path.add(sample.step());
+                    frames.add(sample.frame(target, time, false));
+                    if (sample.block() != null) path.add(sample.step(sample.block()));
                 }
             }
-            targetFeatures = target.features(target.block());
-            frames.add(target.frame(target, true));
-            path.add(target.step());
+            var marker = anchor.frame(target, time, true);
+            targetFeatures = marker.geometry();
+            frames.add(marker);
+            path.add(anchor.step(target));
         }
 
         private void append(Sample sample) {
-            frames.add(sample.frame(target, false));
+            frames.add(sample.frame(target, time, false));
             after++;
         }
 
@@ -195,19 +195,21 @@ public final class XrayMiningHistory {
         }
     }
 
-    private record Sample(long index, long time, Location eye, Location previousLook, Vector velocity,
-                          Location block, boolean ore, double travel) {
-        private MiningStep step() {
-            return MiningStep.of(time, eye, previousLook, block);
-        }
-        private XrayFeatures features(Location target) {
-            return XrayFeatures.between(eye, target, previousLook, velocity);
+    private record Sample(long index, MovementFrameEvent movement, Location eye, Vector velocity,
+                          Location block, int ores, int breaks, double travel) {
+        private long time() { return movement.capturedAt(); }
+
+        private MiningStep step(Location block) {
+            return MiningStep.of(time(), eye, movement.location(), block);
         }
 
-        private BreakFrame frame(Sample target, boolean targetFrame) {
-            return new BreakFrame(features(target.block()), block.getX() - target.block().getX(),
-                    block.getY() - target.block().getY(), block.getZ() - target.block().getZ(),
-                    ore ? 1 : 0, (time - target.time()) / 1_000_000.0, 1, travel, targetFrame, eye.getYaw(), eye.getPitch());
+        private BreakFrame frame(Location target, long anchorTime, boolean targetFrame) {
+            var geometry = XrayFeatures.between(eye, target, movement.delta(), velocity);
+            // No block offset is defined on a movement-only packet. blockBreaks is its mask.
+            Location point = targetFrame || block == null ? target : block;
+            return new BreakFrame(geometry, point.getX() - target.getX(), point.getY() - target.getY(),
+                    point.getZ() - target.getZ(), ores, time() - anchorTime, breaks, travel, targetFrame,
+                    eye.getYaw(), eye.getPitch());
         }
     }
 }

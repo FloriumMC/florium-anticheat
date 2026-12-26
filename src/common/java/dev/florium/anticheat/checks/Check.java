@@ -4,6 +4,7 @@ import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.api.config.CheckAction;
+import dev.florium.anticheat.api.config.ServerReport;
 import dev.florium.anticheat.api.discord.DiscordWebhook;
 import dev.florium.anticheat.api.events.FloriumFlagEvent;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
@@ -11,7 +12,6 @@ import dev.florium.anticheat.config.ConfigCache;
 import dev.florium.anticheat.platform.PAPIHook;
 import dev.florium.anticheat.platform.PlatformScheduler;
 import dev.florium.anticheat.player.PlayerProfile;
-import dev.florium.anticheat.services.AnimatedPunishService.Reason;
 import dev.florium.anticheat.services.AnimatedPunishService;
 import dev.florium.anticheat.utils.MessageUtils;
 import dev.florium.anticheat.utils.config.Translation;
@@ -23,6 +23,8 @@ public abstract class Check {
     @Getter
     protected final PlayerProfile profile;
     protected Map<String, Object> localCfg = new TreeMap<>();
+    protected final Map<String, ServerReport.Parameter> settingDetails = new HashMap<>();
+    ServerReport.Definition definition;
     public boolean enabled = true;
     public boolean experimental = false;
     public enum Category { COMBAT, MOVEMENT, NETWORK, NEURAL }
@@ -169,8 +171,7 @@ public abstract class Check {
     private void punishIfReady() {
         if (vlLimit == -1 || vlBuffer < vlLimit || profile.isPunishmentExempt()) return;
         if (ConfigCache.PUNISH_EFFECT) {
-            profile.setPendingPunishCheck(this);
-            AnimatedPunishService.punish(profile, new Reason(name, desc));
+            AnimatedPunishService.punish(profile, this);
         } else {
             profile.forcePunish(this);
         }

@@ -1,5 +1,6 @@
 package dev.florium.anticheat.api.config;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -18,7 +19,11 @@ public record ServerReport(int online, int capacity, double tps, long uptimeSeco
         }
     }
 
-    public record Check(long detections, Rule rule, String localModel) {
+    public record Check(long detections, Rule rule, String localModel, Definition definition) {
+        public Check(long detections, Rule rule, String localModel) {
+            this(detections, rule, localModel, null);
+        }
+
         public Check(long detections, Rule rule) {
             this(detections, rule, null);
         }
@@ -27,6 +32,43 @@ public record ServerReport(int online, int capacity, double tps, long uptimeSeco
             if (detections < 0 || rule == null) throw new IllegalArgumentException("Invalid check");
             if (localModel != null && (rule.model() == null || !validModel(localModel)))
                 throw new IllegalArgumentException("Invalid local model");
+            if (definition != null) definition.validate(rule);
+        }
+    }
+
+    public record Definition(String name, String category, String description, Map<String, Parameter> parameters) {
+        public Definition {
+            parameters = Map.copyOf(parameters);
+            if (name == null || category == null || description == null || parameters.size() > 64)
+                throw new IllegalArgumentException("Invalid check definition");
+        }
+
+        public void validate(Rule rule) {
+            rule.options().forEach((key, value) -> {
+                var parameter = parameters.get(key);
+                if (parameter == null || !parameter.accepts(value))
+                    throw new IllegalArgumentException("Invalid check parameter: " + key);
+            });
+        }
+    }
+
+    public record Parameter(String label, Kind kind, Double min, Double max) {
+        public enum Kind { BOOLEAN, INTEGER, NUMBER, TEXT, STRINGS }
+
+        public boolean accepts(Object value) {
+            return switch (kind) {
+                case BOOLEAN -> value instanceof Boolean;
+                case INTEGER, NUMBER -> value instanceof Number number && Double.isFinite(number.doubleValue())
+                        && (kind != Kind.INTEGER || number.doubleValue() == number.intValue())
+                        && (min == null || number.doubleValue() >= min) && (max == null || number.doubleValue() <= max);
+                case TEXT -> validText(value);
+                case STRINGS -> value instanceof List<?> list && list.size() <= 256
+                        && list.stream().allMatch(Parameter::validText);
+            };
+        }
+
+        private static boolean validText(Object value) {
+            return value instanceof String text && text.length() <= 512 && text.chars().noneMatch(Character::isISOControl);
         }
     }
 
@@ -37,16 +79,42 @@ public record ServerReport(int online, int capacity, double tps, long uptimeSeco
 
     /** Reports carry the effective model. A null model in web settings inherits checks.yml. */
     public record Rule(boolean enabled, int vlLimit, int decreaseDamage, List<String> actions, Double bufferLimit,
-                       String model) {
+                       String model, Map<String, Object> parameters) {
+        public Rule(boolean enabled, int vlLimit, int decreaseDamage, List<String> actions, Double bufferLimit, String model) {
+            this(enabled, vlLimit, decreaseDamage, actions, bufferLimit, model, null);
+        }
+
         public Rule(boolean enabled, int vlLimit, int decreaseDamage, List<String> actions, Double bufferLimit) {
             this(enabled, vlLimit, decreaseDamage, actions, bufferLimit, null);
         }
 
         public Rule withModel(String id) {
-            return new Rule(enabled, vlLimit, decreaseDamage, actions, bufferLimit, id);
+            return new Rule(enabled, vlLimit, decreaseDamage, actions, bufferLimit, id, parameters);
+        }
+
+        public Map<String, Object> options() {
+            return parameters == null ? Map.of() : parameters;
+        }
+
+        public Rule withParameters(Map<String, Object> values) {
+            return new Rule(enabled, vlLimit, decreaseDamage, actions, bufferLimit, model, values);
         }
 
         public Rule {
+            // Omit absent parameters on the wire so old reports still round-trip exactly.
+            if (parameters != null) {
+                if (parameters.size() > 64) throw new IllegalArgumentException("Too many check parameters");
+                var copy = new HashMap<String, Object>();
+                parameters.forEach((key, value) -> {
+                    if (!key.matches("[a-zA-Z][a-zA-Z0-9_.-]{0,63}"))
+                        throw new IllegalArgumentException("Invalid parameter key");
+                    if (value instanceof List<?> list) value = List.copyOf(list);
+                    // Gson reads numbers in Object maps as doubles.
+                    if (value instanceof Number n && n.doubleValue() == n.intValue()) value = n.intValue();
+                    copy.put(key, value);
+                });
+                parameters = copy.isEmpty() ? null : Map.copyOf(copy);
+            }
             if (model != null && (bufferLimit == null || !validModel(model))) {
                 throw new IllegalArgumentException("Invalid neural model");
             }

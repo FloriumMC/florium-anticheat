@@ -126,9 +126,9 @@ public final class ManualReplayService {
             return;
         }
 
-        boolean mining = "xray".equals(replay.detector());
-        SceneTransform transform = SceneTransform.create(viewer, frames.getFirst().actor(), mining);
-        ManualReplay.Snapshot firstTarget = mining ? null : firstTarget(frames);
+        boolean blockTarget = "xray".equals(replay.detector()) || "anchor".equals(replay.detector());
+        SceneTransform transform = SceneTransform.create(viewer, frames.getFirst().actor(), blockTarget);
+        ManualReplay.Snapshot firstTarget = blockTarget ? null : firstTarget(frames);
         ReplayEntity actor = null;
         ReplayEntity target = null;
         ReplaySession session = null;
@@ -342,7 +342,10 @@ public final class ManualReplayService {
             this.transform = transform;
             this.actor = actor;
             this.target = target;
-            this.miningTrail = "xray".equals(replay.detector()) ? new ReplayMiningTrail(viewer) : null;
+            this.miningTrail = switch (replay.detector()) {
+                case "anchor", "xray" -> new ReplayMiningTrail(viewer);
+                default -> null;
+            };
             this.onFinished = onFinished;
             this.onFailure = onFailure;
             this.durationMillis = duration(replay, frames, actions);
@@ -351,7 +354,7 @@ public final class ManualReplayService {
         private void begin() {
             startedAtNanos = System.nanoTime();
             applyFrame(frames.getFirst());
-            showMiningBlock(frames.getFirst());
+            showBlockMarker(frames.getFirst());
             frameIndex = 1;
             playDueActions(0L);
             showCombatStatus(0L);
@@ -393,7 +396,7 @@ public final class ManualReplayService {
                     && offset(frames.get(frameIndex).offsetMillis())
                     <= elapsedMillis) {
                 latest = frames.get(frameIndex++);
-                showMiningBlock(latest);
+                showBlockMarker(latest);
             }
             if (latest != null) {
                 applyFrame(latest);
@@ -409,8 +412,12 @@ public final class ManualReplayService {
             }
         }
 
-        private void showMiningBlock(ManualReplay.Frame frame) {
+        private void showBlockMarker(ManualReplay.Frame frame) {
             if (miningTrail == null || frame.target() == null) return;
+            if ("anchor".equals(replay.detector())) {
+                miningTrail.showAnchor(transform.location(frame.target()));
+                return;
+            }
             ManualReplay.Frame ore = frames.getLast();
             if (frame == ore || !frame.target().equals(ore.target())) {
                 miningTrail.show(transform.location(frame.target()), frame == ore);

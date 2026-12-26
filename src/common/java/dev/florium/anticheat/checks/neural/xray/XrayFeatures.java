@@ -1,10 +1,11 @@
 package dev.florium.anticheat.checks.neural.xray;
 
 import dev.florium.anticheat.geometry.MathUtil;
+import dev.florium.anticheat.player.rotation.Rotation;
 import org.bukkit.Location;
 import org.bukkit.util.Vector;
 
-/** Один кадр поломки руды. Углы в градусах, расстояния в блоках, скорость в блоках за тик. */
+/** Один пакет движения. Углы в градусах, расстояния в блоках, скорость в блоках за тик. */
 public record XrayFeatures(
         double dx, double dy, double dz,
         double distance,
@@ -12,7 +13,7 @@ public record XrayFeatures(
         double velocityX, double velocityY, double velocityZ,
         double deltaYaw, double deltaPitch
 ) {
-    public static XrayFeatures between(Location eye, Location target, Location previousLook, Vector velocity) {
+    public static XrayFeatures between(Location eye, Location target, Rotation delta, Vector velocity) {
         // Вектор от глаз игрока к центру руды.
         double dx = target.getX() - eye.getX();
         double dy = target.getY() - eye.getY();
@@ -30,11 +31,7 @@ public record XrayFeatures(
         double velocityX = velocity.getX();
         double velocityY = velocity.getY();
         double velocityZ = velocity.getZ();
-        // Поворот камеры с последнего серверного тика до поломки руды.
-        double deltaYaw = MathUtil.wrapDegrees(eye.getYaw() - previousLook.getYaw());
-        double deltaPitch = eye.getPitch() - previousLook.getPitch();
-
         return new XrayFeatures(dx, dy, dz, distance, yawError, pitchError,
-                velocityX, velocityY, velocityZ, deltaYaw, deltaPitch);
+                velocityX, velocityY, velocityZ, delta.yaw(), delta.pitch());
     }
 }

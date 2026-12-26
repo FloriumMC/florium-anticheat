@@ -20,10 +20,12 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -52,6 +54,8 @@ public final class ManualCaptureService {
     private final AtomicBoolean queueOverflowLogged = new AtomicBoolean();
     private final Map<UUID, Deque<TimedSnapshot>> preRoll = new HashMap<>();
     private final Map<UUID, ActiveCapture> active = new HashMap<>();
+    private final Set<CompletableFuture<ManualReplay.InventorySnapshot>> pendingInventories =
+            ConcurrentHashMap.newKeySet();
     private final Map<UUID, ActiveCapture> passive = new HashMap<>();
     private final Map<Long, ActiveCapture> reportByAttack = new HashMap<>();
     private final List<ActiveCapture> closingReports = new ArrayList<>();
@@ -256,31 +260,47 @@ public final class ManualCaptureService {
         ));
     }
 
-    /** Saves one distinct replay only when AimML emits an actual flag. */
-    public void recordFlag(Player player, double probability, double threshold) {
-        if (!accepting
-                || player == null
-                || !Double.isFinite(probability)
-                || !Double.isFinite(threshold)) {
+    int maxPending() { return maxPending; }
+
+    record Flag(ManualReplay replay, CompletableFuture<ManualReplay.InventorySnapshot> inventory) {
+        void save(ManualReplay selected, Consumer<ManualReplay> sink) {
+            inventory.handle((items, failure) -> failure == null && items != null
+                    ? selected.withInventory(items) : selected).thenAccept(sink);
+        }
+    }
+
+    /** Publish the flag before an alert can kick the player. Only the inventory needs an entity tick. */
+    public void recordFlag(Player player, long attackId, ManualReplay replay) {
+        if (!accepting) return;
+        var empty = ManualReplay.InventorySnapshot.empty();
+        var snapshot = new CompletableFuture<ManualReplay.InventorySnapshot>();
+        var flag = new Flag(replay, snapshot);
+        if (!queue(new CaptureEvent(EventType.FLAG, replay.playerId(), replay.playerName(), replay.targetId(),
+                replay.targetName(), System.currentTimeMillis(), null, replay.prediction().average(),
+                replay.prediction().threshold(), flag, attackId))) {
+            completedReplaySink.accept(replay);
             return;
         }
-        PlatformScheduler.runEntity(plugin, player, () -> {
-            if (!player.isOnline()) {
-                return;
+        pendingInventories.add(snapshot);
+        snapshot.whenComplete((ignored, failure) -> pendingInventories.remove(snapshot));
+        snapshot.completeOnTimeout(empty, 1, TimeUnit.SECONDS);
+        Runnable collect = () -> {
+            try {
+                snapshot.complete(player.isOnline() ? inventory(player) : empty);
+            } catch (RuntimeException failure) {
+                snapshot.complete(empty);
+                plugin.getLogger().log(java.util.logging.Level.WARNING, "Could not capture flag inventory", failure);
             }
-            queue(new CaptureEvent(
-                    EventType.FLAG,
-                    player.getUniqueId(),
-                    safeName(player.getName()),
-                    null,
-                    "",
-                    System.currentTimeMillis(),
-                    null,
-                    Math.clamp(probability, 0.0D, 1.0D),
-                    Math.clamp(threshold, 0.0D, 1.0D),
-                    inventory(player)
-            ));
-        });
+        };
+        try {
+            if (PlatformScheduler.isOwned(player)) collect.run();
+            else if (!PlatformScheduler.runEntity(plugin, player, collect, () -> snapshot.complete(empty))) {
+                snapshot.complete(empty);
+            }
+        } catch (RuntimeException failure) {
+            snapshot.complete(empty);
+            plugin.getLogger().log(java.util.logging.Level.WARNING, "Could not schedule flag inventory", failure);
+        }
     }
 
     /**
@@ -314,12 +334,9 @@ public final class ManualCaptureService {
         }
         drainSnapshotUpdates();
         drainEvents();
-        long now = System.currentTimeMillis();
-        List<ActiveCapture> captures = new ArrayList<>(active.values());
+        // The entity scheduler may already be stopped. Flush flags before the IO executor closes.
+        pendingInventories.forEach(snapshot -> snapshot.complete(ManualReplay.InventorySnapshot.empty()));
         active.clear();
-        for (ActiveCapture capture : captures) {
-            complete(capture, now);
-        }
         passive.values().forEach(this::completeReport);
         closingReports.forEach(this::completeReport);
         passive.clear();
@@ -382,10 +399,7 @@ public final class ManualCaptureService {
                 completed.add(capture);
             }
         }
-        for (ActiveCapture capture : completed) {
-            if (report) closingReports.add(capture);
-            else complete(capture, now);
-        }
+        if (report) closingReports.addAll(completed);
     }
 
     private void capturePreRoll(long now) {
@@ -394,7 +408,7 @@ public final class ManualCaptureService {
         }
         practiceTargets.forEach((id, target) -> {
             if (!ConfigCache.TEST || now - target.lastAttack() > idleTimeoutMillis + 250L) {
-                if (practiceTargets.remove(id, target)) handleBoundary(id, now);
+                if (practiceTargets.remove(id, target)) handleBoundary(id);
             } else captureFrame(target.entity(), now, true);
         });
     }
@@ -456,7 +470,7 @@ public final class ManualCaptureService {
                 case MODEL_SAMPLE -> handleModelSample(event);
                 case PREDICTION -> handlePrediction(event);
                 case FLAG -> handleFlag(event);
-                case BOUNDARY -> handleBoundary(event.playerId, event.at);
+                case BOUNDARY -> handleBoundary(event.playerId);
             }
         }
         if (queuedEventCount.get() < MAX_QUEUED_EVENTS / 2) {
@@ -491,14 +505,12 @@ public final class ManualCaptureService {
         ActiveCapture capture = active.get(event.playerId);
         if (capture != null && !capture.targetId.equals(event.targetId)) {
             active.remove(event.playerId);
-            complete(capture, event.at);
             capture = null;
         }
         if (capture != null
                 && capture.actions.size()
                 >= ManualReplayRepository.MAX_ACTIONS - 2) {
             active.remove(event.playerId);
-            complete(capture, event.at);
             capture = null;
         }
         if (capture == null) {
@@ -517,6 +529,7 @@ public final class ManualCaptureService {
         }
 
         appendAttack(capture, event);
+        capture.attackIds.add(event.attackId);
     }
 
     private static void appendAttack(ActiveCapture capture, CaptureEvent event) {
@@ -707,7 +720,7 @@ public final class ManualCaptureService {
         ));
     }
 
-    private void queue(CaptureEvent event) {
+    private boolean queue(CaptureEvent event) {
         int queued = queuedEventCount.incrementAndGet();
         if (queued > MAX_QUEUED_EVENTS) {
             queuedEventCount.decrementAndGet();
@@ -716,9 +729,10 @@ public final class ManualCaptureService {
                         "Manual replay event queue is full; "
                                 + "excess capture events are being dropped");
             }
-            return;
+            return false;
         }
         events.add(event);
+        return true;
     }
 
     private void handleModelSample(CaptureEvent event) {
@@ -726,13 +740,6 @@ public final class ManualCaptureService {
         if (report != null && event.sample != null && report.samples.size() < maxSamples) {
             report.samples.add(event.sample);
         }
-        ActiveCapture capture = active.get(event.playerId);
-        if (capture == null
-                || event.sample == null
-                || capture.samples.size() >= maxSamples) {
-            return;
-        }
-        capture.samples.add(event.sample);
     }
 
     private void handlePrediction(CaptureEvent event) {
@@ -741,11 +748,6 @@ public final class ManualCaptureService {
                 new ModelScore(event.modelId, event.probability)) == null) {
             addPrediction(report, event);
         }
-        ActiveCapture capture = active.get(event.playerId);
-        if (capture == null) {
-            return;
-        }
-        addPrediction(capture, event);
     }
 
     private static void addPrediction(ActiveCapture capture, CaptureEvent event) {
@@ -759,23 +761,20 @@ public final class ManualCaptureService {
     }
 
     private void handleFlag(CaptureEvent event) {
-        ActiveCapture capture = active.remove(event.playerId);
-        if (capture == null) {
-            return;
+        var flag = event.flag;
+        var replay = flag.replay();
+        ActiveCapture capture = active.get(event.playerId);
+        if (capture != null && capture.targetId.equals(event.targetId) && capture.attackIds.contains(event.attackId)) {
+            active.remove(event.playerId);
+            if (capture.attackCount >= minAttacks && capture.frames.size() >= 2) {
+                replay = buildReplay(capture, event.at, replay.samples()).withPrediction(replay.prediction());
+            }
         }
-        capture.flagged = true;
-        capture.actorInventory = event.inventory == null
-                ? ManualReplay.InventorySnapshot.empty() : event.inventory;
-        // Ensure the probability shown to the moderator is the score which
-        // caused this exact flag, rather than an average of unrelated attacks.
-        capture.predictionCount = 1;
-        capture.predictionSum = event.probability;
-        capture.predictionMaximum = event.probability;
-        capture.predictionThreshold = event.threshold;
-        complete(capture, event.at);
+        if (!accepting) flag.inventory().complete(ManualReplay.InventorySnapshot.empty());
+        flag.save(replay, completedReplaySink);
     }
 
-    private void handleBoundary(UUID playerId, long now) {
+    private void handleBoundary(UUID playerId) {
         preRoll.remove(playerId);
         latest.remove(playerId);
         equipmentCaches.remove(playerId);
@@ -784,39 +783,7 @@ public final class ManualCaptureService {
             closingReports.add(capture);
             return true;
         });
-        List<ActiveCapture> completed = new ArrayList<>();
-        Iterator<Map.Entry<UUID, ActiveCapture>> iterator =
-                active.entrySet().iterator();
-        while (iterator.hasNext()) {
-            ActiveCapture capture = iterator.next().getValue();
-            if (!capture.playerId.equals(playerId)
-                    && !capture.targetId.equals(playerId)) {
-                continue;
-            }
-            iterator.remove();
-            completed.add(capture);
-        }
-        for (ActiveCapture capture : completed) {
-            complete(capture, now);
-        }
-    }
-
-    private void complete(ActiveCapture capture, long endedAt) {
-        if (!capture.flagged
-                || capture.attackCount < minAttacks
-                || capture.frames.size() < 2) {
-            return;
-        }
-        // Replays are eligible for dataset review only when the packet-level
-        // AimML pipeline supplied a sample matching the current Aim schema. Reconstructing samples
-        // from 20 Hz Bukkit snapshots changes target-error, timing and Input
-        // semantics and silently mixes two incompatible distributions.
-        List<List<List<Double>>> samples =
-                List.copyOf(capture.samples);
-        if (samples.isEmpty()) {
-            return;
-        }
-        completedReplaySink.accept(buildReplay(capture, endedAt, samples));
+        active.values().removeIf(capture -> capture.playerId.equals(playerId) || capture.targetId.equals(playerId));
     }
 
     private void completeReport(ActiveCapture capture) {
@@ -860,7 +827,7 @@ public final class ManualCaptureService {
                 finalizeAttackOutcomes(capture.actions),
                 samples,
                 prediction,
-                capture.actorInventory
+                ManualReplay.InventorySnapshot.empty()
         );
     }
 
@@ -894,7 +861,7 @@ public final class ManualCaptureService {
             List<List<Double>> sample
     ) {
         try {
-            dev.florium.anticheat.api.neural.AimCapture.TICK.validate(sample);
+            dev.florium.anticheat.api.neural.AimCapture.PACKETS.validate(sample);
         } catch (IllegalArgumentException invalid) {
             return null;
         }
@@ -1000,29 +967,29 @@ public final class ManualCaptureService {
             List<List<Double>> sample,
             double probability,
             double threshold,
-            ManualReplay.InventorySnapshot inventory,
+            Flag flag,
             long attackId,
             boolean critical,
             String modelId
     ) {
         private CaptureEvent(EventType type, UUID playerId, String playerName, UUID targetId, String targetName,
                              long at, List<List<Double>> sample, double probability, double threshold,
-                             ManualReplay.InventorySnapshot inventory, long attackId, boolean critical) {
+                             Flag flag, long attackId, boolean critical) {
             this(type, playerId, playerName, targetId, targetName, at, sample, probability, threshold,
-                    inventory, attackId, critical, null);
+                    flag, attackId, critical, null);
         }
 
         private CaptureEvent(EventType type, UUID playerId, String playerName, UUID targetId, String targetName,
                              long at, List<List<Double>> sample, double probability, double threshold,
-                             ManualReplay.InventorySnapshot inventory, long attackId) {
+                             Flag flag, long attackId) {
             this(type, playerId, playerName, targetId, targetName, at, sample, probability, threshold,
-                    inventory, attackId, false);
+                    flag, attackId, false);
         }
 
         private CaptureEvent(EventType type, UUID playerId, String playerName, UUID targetId, String targetName,
                              long at, List<List<Double>> sample, double probability, double threshold,
-                             ManualReplay.InventorySnapshot inventory) {
-            this(type, playerId, playerName, targetId, targetName, at, sample, probability, threshold, inventory, 0);
+                             Flag flag) {
+            this(type, playerId, playerName, targetId, targetName, at, sample, probability, threshold, flag, 0);
         }
 
         private static CaptureEvent simple(
@@ -1083,9 +1050,6 @@ public final class ManualCaptureService {
         private double predictionSum;
         private double predictionMaximum;
         private double predictionThreshold = 0.5D;
-        private boolean flagged;
-        private ManualReplay.InventorySnapshot actorInventory =
-                ManualReplay.InventorySnapshot.empty();
 
         private ActiveCapture(
                 UUID replayId,

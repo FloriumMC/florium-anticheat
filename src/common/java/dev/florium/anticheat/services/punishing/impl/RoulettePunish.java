@@ -83,10 +83,14 @@ public final class RoulettePunish extends IPunishAnimator {
     }
 
     @Override
-    public void endAnim(PlayerProfile profile) {
-        // Also release the remaining real items if the animation is interrupted.
+    public void releaseItems() {
         for (OrbitItem orbit : rolling) orbit.release();
         rolling.clear();
+    }
+
+    @Override
+    public void endAnim(PlayerProfile profile) {
+        releaseItems();
         Inventory inventory = profile.getPlayer().getInventory();
         for (int slot = 0; slot < inventory.getSize(); slot++) {
             ItemStack stack = inventory.getItem(slot);

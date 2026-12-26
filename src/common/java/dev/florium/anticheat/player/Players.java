@@ -7,6 +7,8 @@ import dev.florium.anticheat.network.EntityCache;
 import dev.florium.anticheat.neural.PassiveProfileArchive;
 import dev.florium.anticheat.platform.LogUtils;
 import dev.florium.anticheat.platform.PlatformScheduler;
+import dev.florium.anticheat.services.AnimatedPunishService;
+import dev.florium.anticheat.society.Society;
 import dev.florium.anticheat.utils.MessageUtils;
 import dev.florium.anticheat.utils.config.Translation;
 import org.bukkit.entity.Player;
@@ -34,9 +36,11 @@ public final class Players {
     }
 
     public static void init(Player player) {
+        Society.join(player);
         PlayerProfile profile = profiles.get(player.getUniqueId());
         if (profile != null) {
             profile.setOnline(false);
+            profile.getSociety().clear();
             profile.getSyncState().reset();
             profile.getUseEntityCancellation().clear();
             profile.getLatencyTracker().reset();
@@ -64,7 +68,10 @@ public final class Players {
         AimMLCheck.stopRecording(player.getUniqueId());
         PlayerProfile profile = profiles.get(player.getUniqueId());
         if (profile != null) {
+            profile.setExemptAtQuit(player.hasPermission("florium.admin"));
+            AnimatedPunishService.onQuit(profile, player);
             profile.setOnline(false);
+            profile.getSociety().clear();
             profile.getUseEntityCancellation().clear();
             profile.getCWorld().unload();
             profile.getLatencyTracker().reset();

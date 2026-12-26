@@ -2,9 +2,8 @@ package dev.florium.anticheat.checks.neural.xray;
 
 import dev.florium.anticheat.api.neural.XrayCapture;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
-import dev.florium.anticheat.events.ServerTickEvent;
+import dev.florium.anticheat.events.MovementFrameEvent;
 import dev.florium.anticheat.manual.ManualReplay;
-import dev.florium.anticheat.manual.ManualReviewService;
 import dev.florium.anticheat.neural.NeuralRecording;
 import dev.florium.anticheat.player.PlayerProfile;
 import org.bukkit.GameMode;
@@ -22,8 +21,7 @@ public final class XrayMLCheck extends NeuralCheck {
     private static final int VEINS_PER_WINDOW = 3;
     private final XrayMiningHistory history = new XrayMiningHistory(VEINS_PER_WINDOW);
     public record CompletedBlockBreak(BlockBreakEvent event) { }
-    private Location previousTickPosition;
-    private long previousTick = -1;
+    private Location lastPosition;
     private long lastTeleport = Long.MIN_VALUE;
     private XrayFeatures lastFeatures;
 
@@ -40,30 +38,27 @@ public final class XrayMLCheck extends NeuralCheck {
 
     @Override
     public synchronized void event(Object event) {
-        if (event instanceof ServerTickEvent tick) {
-            rememberPosition(tick.getTick());
+        if (event instanceof MovementFrameEvent frame) {
+            recordMovement(frame);
         } else if (event instanceof CompletedBlockBreak completed) {
             onBlockBreak(completed.event());
         }
     }
 
-    private void rememberPosition(long tick) {
+    private void recordMovement(MovementFrameEvent frame) {
         Player player = profile.getPlayer();
-        if (lastTeleport != profile.getLastTeleport() || (previousTickPosition != null
-                && previousTickPosition.getWorld() != player.getWorld())) {
+        if (lastTeleport != profile.getLastTeleport() || lastPosition != null
+                && lastPosition.getWorld() != frame.location().getWorld()) {
             onBoundary();
+            lastTeleport = profile.getLastTeleport();
         }
         if (!eligiblePlayer(player)) {
-            if (previousTickPosition != null) onBoundary();
+            if (lastPosition != null) onBoundary();
             return;
         }
-        if (tick <= previousTick) return;
-        // Only the camera reference is sampled on ticks; block history is event driven.
-        previousTickPosition = player.getLocation().clone();
-        previousTick = tick;
-        lastTeleport = profile.getLastTeleport();
-        if (canSample(player)) {
-            publish(history.expire(System.nanoTime()));
+        lastPosition = frame.location();
+        if (frame.capturedAt() - lastTeleport >= 1000) {
+            publish(history.movement(frame, player.getEyeHeight(), player.getVelocity()));
         }
     }
 
@@ -74,13 +69,10 @@ public final class XrayMLCheck extends NeuralCheck {
                 || !canSample(player)) {
             return;
         }
-        Location eye = player.getEyeLocation();
         Location blockCenter = event.getBlock().getLocation().add(.5, .5, .5);
-        var velocity = player.getVelocity();
         Material material = event.getBlock().getType();
         String ore = isOre(material) ? material.name().replaceFirst("^DEEPSLATE_", "") : null;
-        publish(history.collectData(new XrayMiningHistory.BlockSample(
-                eye, previousTickPosition, velocity, blockCenter, ore, System.nanoTime())));
+        history.recordBreak(blockCenter, ore, System.currentTimeMillis());
     }
 
     private void publish(List<XrayMiningHistory.Window> windows) {
@@ -96,14 +88,8 @@ public final class XrayMLCheck extends NeuralCheck {
                         replay(player, window, channels, capturedAt, layout.version(), ManualReplay.Prediction.empty()));
             } else {
                 rememberWindow(input);
-                queuePrediction(input, (model, result) -> {
-                    if (applyPrediction(model, result)) {
-                        var prediction = new ManualReplay.Prediction(1, result.probability(),
-                                result.probability(), result.threshold());
-                        ManualReviewService.captureDetectorReplay(
-                                replay(player, window, channels, capturedAt, layout.version(), prediction));
-                    }
-                });
+                queueReplayPrediction(input, replay(player, window, channels, capturedAt, layout.version(),
+                        ManualReplay.Prediction.empty()));
             }
         }
     }
@@ -114,7 +100,7 @@ public final class XrayMLCheck extends NeuralCheck {
         long offset = 0;
         long previous = window.path().getFirst().time();
         for (var step : window.path()) {
-            if (!frames.isEmpty()) offset += Math.clamp((step.time() - previous) / 1_000_000L, 150L, 650L);
+            if (!frames.isEmpty()) offset += Math.clamp(step.time() - previous, 0L, 650L);
             frames.add(new ManualReplay.Frame(offset, step.actor(), step.block()));
             previous = step.time();
         }
@@ -135,8 +121,8 @@ public final class XrayMLCheck extends NeuralCheck {
     }
 
     private boolean canSample(Player player) {
-        return previousTickPosition != null && previousTick >= 0
-                && previousTickPosition.getWorld() == player.getWorld()
+        return lastPosition != null
+                && lastPosition.getWorld() == player.getWorld()
                 && lastTeleport == profile.getLastTeleport()
                 && System.currentTimeMillis() - profile.getLastTeleport() >= 1000
                 && eligiblePlayer(player);
@@ -169,8 +155,7 @@ public final class XrayMLCheck extends NeuralCheck {
 
     @Override
     public synchronized void onBoundary() {
-        previousTickPosition = null;
-        previousTick = -1;
+        lastPosition = null;
         lastFeatures = null;
         history.reset();
         super.onBoundary();

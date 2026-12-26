@@ -5,15 +5,11 @@ import dev.florium.anticheat.gui.AbstractGui;
 import dev.florium.anticheat.manual.ManualReplaySummary;
 import dev.florium.anticheat.manual.ManualReviewService;
 import dev.florium.anticheat.platform.PlatformScheduler;
-import dev.florium.anticheat.utils.MessageUtils;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.time.Instant;
@@ -91,7 +87,9 @@ public final class ManualQueueGui extends AbstractGui {
                 }
                 player.closeInventory();
                 if (verdictOnly) {
-                    player.openInventory(new ManualDecisionGui(player, replayId, page, sessions.stream().filter(value -> value.replayId().equals(replayId)).findFirst().map(ManualReplaySummary::detector).orElse("aim")).getInventory());
+                    sessions.stream().filter(value -> value.replayId().equals(replayId)).findFirst()
+                            .ifPresent(row -> player.openInventory(new ManualDecisionGui(player, replayId, page,
+                                    row.detector(), row.sampleCount() > 0).getInventory()));
                 } else {
                     ManualReviewService.get().startReplay(
                             player, replayId, page);
@@ -125,7 +123,7 @@ public final class ManualQueueGui extends AbstractGui {
         if (page > 0) {
             inventory.setItem(
                     PREVIOUS_SLOT,
-                    item(
+                    menuItem(
                             Material.ARROW,
                             "&ePrevious page",
                             List.of("&7Open page " + page)
@@ -134,7 +132,7 @@ public final class ManualQueueGui extends AbstractGui {
         }
         inventory.setItem(
                 PAGE_SLOT,
-                item(
+                menuItem(
                         Material.COMPASS,
                         "<white>Page " + (page + 1) + " of " + pageCount,
                         List.of(
@@ -146,7 +144,7 @@ public final class ManualQueueGui extends AbstractGui {
         if (page + 1 < pageCount) {
             inventory.setItem(
                     NEXT_SLOT,
-                    item(
+                    menuItem(
                             Material.ARROW,
                             "&eNext page",
                             List.of("&7Open page " + (page + 2))
@@ -173,7 +171,8 @@ public final class ManualQueueGui extends AbstractGui {
                 ? Math.max(0.0D, Math.min(1.0D, rawProbability))
                 : 0.0D;
         List<String> lore = new ArrayList<>();
-        lore.add("&7samples: &f" + Math.max(0, summary.sampleCount()));
+        lore.add(summary.sampleCount() == 0 ? "&7Только просмотр и локальная метка"
+                : "&7samples: &f" + summary.sampleCount());
         lore.add(String.format(
                 Locale.US,
                 "&7duration: &f%.1fs",
@@ -197,36 +196,12 @@ public final class ManualQueueGui extends AbstractGui {
         ));
         lore.add("");
         lore.add("<white>Click to watch replay");
-        return item(
+        return menuItem(
                 dev.florium.anticheat.neural.NeuralCheckRegistry.guiMaterial(summary.detector()),
                 dev.florium.anticheat.manual.ManualDetectorTag.label(target, summary.detector()) + "<white>" + playerName + " &7- "
                         + DATE_FORMAT.format(
                         Instant.ofEpochMilli(summary.capturedAt())),
                 lore
-        );
-    }
-
-    private static ItemStack item(
-            Material material,
-            String name,
-            List<String> lore
-    ) {
-        ItemStack item = new ItemStack(material);
-        ItemMeta meta = item.getItemMeta();
-        meta.displayName(plainStyle(MessageUtils.wrapColors(name)));
-        List<Component> components = new ArrayList<>(lore.size());
-        for (String line : lore) {
-            components.add(plainStyle(MessageUtils.wrapColors(line)));
-        }
-        meta.lore(components);
-        item.setItemMeta(meta);
-        return item;
-    }
-
-    private static Component plainStyle(Component component) {
-        return component.decoration(
-                TextDecoration.ITALIC,
-                TextDecoration.State.FALSE
         );
     }
 

@@ -1,5 +1,5 @@
 # DO NOT TOUCH IT
-messages-version: 8
+messages-version: 9
 
 
 # Available globally: %prefix%.
@@ -29,6 +29,29 @@ command:
   error: '%prefix% &cCould not execute the command. Details were written to the console.'
   help-header: '%prefix% &fAvailable commands:'
   help-entry: ' &8» &#8EF56A/%command% %subcommand% &8- &f%description%'
+
+team:
+  description: 'View player connections and teammate likelihood'
+  title: '%prefix% &7- &bConnections &f%player%'
+  error: '%prefix% &cCould not load player connections.'
+  empty: '&7No connections yet'
+  previous: '&ePrevious page'
+  next: '&eNext page'
+  open-page: '&7Open page %page%'
+  back: '&eBack to previous player'
+  page: '&fPage %page% of %pages%'
+  total: '&7Connections: &f%count%'
+  refresh: '&7Click to refresh'
+  probability: '&7Teammate likelihood: %score%'
+  nearby: '&7Time nearby: &f%time%'
+  moving: '&7Moving together: &f%time%'
+  transfers: '&7Items shared: &f%count%'
+  assists: '&7Shared targets: &f%count%'
+  combat: '&7Hits: &f%hits% &8| &7Kills: &f%kills%'
+  open: '&fClick to view connections'
+  seconds: '%s%s'
+  minutes: '%m%m'
+  hours: '%h%h %m%m'
 
 punish:
   # %player% - punished player name.

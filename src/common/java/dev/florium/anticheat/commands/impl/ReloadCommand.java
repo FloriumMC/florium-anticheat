@@ -47,6 +47,7 @@ public final class ReloadCommand extends Command {
         ConfigUpdater.update(
                 FloriumAC.getInstance(), "messages.yml", "messages-version");
         ConfigCache.loadConfig();
+        dev.florium.anticheat.society.SocietyAreas.reload(FloriumAC.getInstance());
         Translation.loadConfig();
         SaasClient.stop();
         SaasClient.start(FloriumAC.getInstance());

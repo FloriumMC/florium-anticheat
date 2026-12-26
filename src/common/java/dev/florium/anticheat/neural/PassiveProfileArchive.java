@@ -103,7 +103,7 @@ public final class PassiveProfileArchive {
                 ? new Summary(replay.playerId(), replay.playerName(), replay.endedAt(),
                         "aim-model", Map.of("aim-model", scores))
                 : snapshot(profile);
-        NeuralSchema schema = channels.isEmpty() ? AimCapture.TICK : replay.aimSampleSchema(channels.size());
+        NeuralSchema schema = channels.isEmpty() ? AimCapture.PACKETS : replay.aimSampleSchema(channels.size());
         Window window = new Window(replay.replayId(), replay.endedAt(), "aim", schema.version(), channels);
         archive.submit(() -> {
             String playback = encodeReplay(replay);

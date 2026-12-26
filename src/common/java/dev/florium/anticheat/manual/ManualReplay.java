@@ -33,13 +33,15 @@ public record ManualReplay(
         String featureSchema
 ) {
 
-    /** Version 4 distinguishes the new 16-channel Aim layout from v6. */
-    public static final int CURRENT_SCHEMA_VERSION = 4;
+    /** v4 carries Aim v9. v5 carries the same columns with a positive hit marker. */
+    public static final int CURRENT_SCHEMA_VERSION = 5;
     static final int LEGACY_SCHEMA_VERSION = 3;
 
     public NeuralSchema aimSampleSchema(int channels) {
-        return schemaVersion >= CURRENT_SCHEMA_VERSION && channels == AimCapture.TICK.channels().size()
-                ? AimCapture.TICK : AimCapture.archivedSchema(channels);
+        if (schemaVersion >= 4 && channels == AimCapture.TICK.channels().size()) {
+            return schemaVersion >= 5 ? AimCapture.PACKETS : AimCapture.TICK;
+        }
+        return AimCapture.archivedSchema(channels);
     }
 
     public NeuralSchema xraySampleSchema() {
@@ -247,6 +249,11 @@ public record ManualReplay(
         HIT,
         MISS,
         UNCONFIRMED
+    }
+
+    public ManualReplay withInventory(InventorySnapshot inventory) {
+        return new ManualReplay(schemaVersion, replayId, playerId, playerName, targetId, targetName,
+                capturedAt, endedAt, worldName, frames, actions, samples, prediction, inventory, detector, featureSchema);
     }
 
     public ManualReplay withPrediction(Prediction result) {

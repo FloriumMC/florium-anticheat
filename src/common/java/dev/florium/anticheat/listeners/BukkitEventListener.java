@@ -17,6 +17,8 @@ import dev.florium.anticheat.player.PlayerProfile;
 import dev.florium.anticheat.player.Players;
 import dev.florium.anticheat.services.MonitorHologramService;
 import dev.florium.anticheat.services.RecentBlockPlacements;
+import dev.florium.anticheat.society.Society;
+import dev.florium.anticheat.society.SocietyAreas;
 import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 import org.bukkit.Location;
 import org.bukkit.entity.Firework;
@@ -32,6 +34,7 @@ import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntitySpawnEvent;
+import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.entity.FireworkExplodeEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -41,6 +44,16 @@ import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.event.vehicle.VehicleExitEvent;
 
 public final class BukkitEventListener implements Listener {
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onSpawnChange(org.bukkit.event.world.SpawnChangeEvent event) {
+        SocietyAreas.invalidate(event.getWorld());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onWorldUnload(org.bukkit.event.world.WorldUnloadEvent event) {
+        SocietyAreas.invalidate(event.getWorld());
+    }
 
     @EventHandler
     public void onServer(ServerLoadEvent event) {
@@ -162,6 +175,9 @@ public final class BukkitEventListener implements Listener {
             boolean critical = dev.florium.anticheat.compat.common.ServerCompatibility.get().supportsSimulation()
                     && damage.isCritical();
             ManualReviewService.captureHit(attacker, damage.getEntity(), critical);
+            if (damage.getEntity() instanceof Player victim && damage.getFinalDamage() > 0) {
+                Society.damage(attacker, victim);
+            }
             dispatch(
                     attacker,
                     new CriticalHitEvent(
@@ -207,6 +223,7 @@ public final class BukkitEventListener implements Listener {
         if (profile != null) {
             profile.getUseEntityCancellation().clear();
             profile.getMovementCheckRunner().reset();
+            profile.getSociety().clear();
         }
         ManualReviewService.handleBoundary(event.getPlayer());
         dispatch(event.getPlayer(), event);
@@ -219,6 +236,7 @@ public final class BukkitEventListener implements Listener {
         if (profile != null) {
             profile.getUseEntityCancellation().clear();
             profile.getMovementCheckRunner().reset();
+            profile.getSociety().clear();
         }
         ManualReviewService.handleBoundary(event.getPlayer());
         dispatch(event.getPlayer(), event);
@@ -237,8 +255,9 @@ public final class BukkitEventListener implements Listener {
         dispatch(event.getPlayer(), event);
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDeath(PlayerDeathEvent event) {
+        Society.death(event.getEntity());
         ManualReviewService.handleBoundary(event.getEntity());
         dispatch(event.getEntity(), event);
     }
@@ -290,11 +309,17 @@ public final class BukkitEventListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPickup(PlayerAttemptPickupItemEvent event) {
         dispatch(event.getPlayer(), event);
-        event.getItem().setOwner(null);
     }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onDrop(PlayerDropItemEvent event) {
-        event.getItemDrop().setOwner(event.getPlayer().getUniqueId());
+    public void onCompletedPickup(EntityPickupItemEvent event) {
+        if (event.getEntity() instanceof Player player) Society.pickup(player, event.getItem());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onGameModeChange(PlayerGameModeChangeEvent event) {
+        var profile = Players.getProfile(event.getPlayer());
+        if (profile != null) profile.getSociety().clear();
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

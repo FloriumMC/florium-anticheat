@@ -2,6 +2,8 @@ package dev.florium.anticheat.manual;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import dev.florium.anticheat.checks.neural.anchor.AnchorInputFrame;
+import dev.florium.anticheat.neural.NeuralWindow;
 import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.checks.neural.aim.AimMLCheck;
 import dev.florium.anticheat.gui.impl.ManualDecisionGui;
@@ -121,8 +123,7 @@ public final class ManualReviewService {
 
     public static void captureDetectorReplay(ManualReplay replay) {
         ManualReviewService service = instance;
-        if (service != null && !service.shuttingDown && service.repositoryReady && service.pendingCount.get()<200)
-            service.savePending(replay);
+        if (service != null && service.capture.isAccepting()) service.savePending(replay);
     }
 
     public static long captureAttack(
@@ -178,13 +179,9 @@ public final class ManualReviewService {
         }
     }
 
-    public static void captureFlag(
-            Player player, double probability, double threshold
-    ) {
+    public static void captureFlag(Player player, long attackId, ManualReplay replay) {
         ManualReviewService service = instance;
-        if (service != null) {
-            service.capture.recordFlag(player, probability, threshold);
-        }
+        if (service != null) service.capture.recordFlag(player, attackId, replay);
     }
 
     public static void handleBoundary(Player player) {
@@ -294,7 +291,7 @@ public final class ManualReviewService {
                                                 new ManualDecisionGui(
                                                         player,
                                                         replayId,
-                                                        returnPage, loaded.get().detector()
+                                                        returnPage, loaded.get().detector(), !loaded.get().samples().isEmpty()
                                                 );
                                         player.openInventory(
                                                 gui.getInventory());
@@ -309,7 +306,7 @@ public final class ManualReviewService {
                                                 new ManualDecisionGui(
                                                         player,
                                                         replayId,
-                                                        returnPage, loaded.get().detector()
+                                                        returnPage, loaded.get().detector(), !loaded.get().samples().isEmpty()
                                                 );
                                         player.openInventory(
                                                 gui.getInventory());
@@ -498,17 +495,17 @@ public final class ManualReviewService {
         resumeQueue(player, returnPage);
         if (!reserved) return;
 
-        CompletableFuture<SaasClient.DatasetSubmission> upload;
+        CompletableFuture<Boolean> upload;
         try {
             upload = uploadAndFinalizeAsync(replayId, label, SaasClient.DatasetActor.of(player));
         } catch (RuntimeException failure) {
             upload = CompletableFuture.failedFuture(failure);
         }
         upload.whenComplete((result, failure) -> {
-            // A null result means the file was already removed. Never resurrect it.
+            // A missing file may already have been removed by retention cleanup.
             localQueue.finish(replayId, failure == null);
             if (failure != null) restoreFailedDecision(player, false, failure);
-            else if (result != null) pendingCount.updateAndGet(value -> Math.max(0, value - 1));
+            else if (Boolean.TRUE.equals(result)) pendingCount.updateAndGet(value -> Math.max(0, value - 1));
         });
     }
 
@@ -533,7 +530,11 @@ public final class ManualReviewService {
         if (!repositoryReady || shuttingDown) {
             return;
         }
-        pendingCount.incrementAndGet();
+        if (pendingCount.incrementAndGet() > capture.maxPending()) {
+            pendingCount.decrementAndGet();
+            plugin.getLogger().warning("Manual replay queue full (manual.max-pending=" + capture.maxPending() + ")");
+            return;
+        }
         try {
             ioExecutor.execute(() -> {
                 try {
@@ -576,64 +577,46 @@ public final class ManualReviewService {
         }
     }
 
-    private CompletableFuture<SaasClient.DatasetSubmission> uploadAndFinalizeAsync(
+    private CompletableFuture<Boolean> uploadAndFinalizeAsync(
             UUID replayId,
             ManualLabel label, SaasClient.DatasetActor actor
     ) {
         return CompletableFuture
                 .supplyAsync(() -> loadReplay(replayId).orElse(null), ioExecutor)
                 .thenCompose(replay -> {
-                    if (replay == null) {
-                        return CompletableFuture.completedFuture(null);
-                    }
+                    if (replay == null) return CompletableFuture.completedFuture(false);
+                    // Inference-only windows (e.g. mobs) may be reviewed but never enter training.
                     if (replay.samples().isEmpty()) {
-                        return CompletableFuture.failedFuture(
-                                new IllegalStateException(
-                                        "Replay contains no model samples"));
+                        return CompletableFuture.supplyAsync(() -> archiveLocal(replayId, label), ioExecutor);
                     }
-                    CompletableFuture<SaasClient.DatasetSubmission> upload = replay.detector().equals("xray")
-                            ? dev.florium.anticheat.neural.NeuralRecording.upload(replay.xraySampleSchema(),
-                            replay.playerId(), replay.playerName(), label.isCheat(), "manual_review",
-                            replay.replayId().toString(), replay.samples(), replay, actor)
-                            : replay.detector().equals("crystal")
-                            ? dev.florium.anticheat.neural.NeuralRecording.upload(dev.florium.anticheat.api.neural.CrystalCapture.TICK, replay.playerId(),replay.playerName(),label.isCheat(),
-                            "manual_review",replay.replayId().toString(),replay.samples(),replay, actor)
-                            : SaasClient.saveManualSession(
-                                    replay.samples(),
-                                    label.isCheat(),
-                                    replay.playerId(),
-                                    replay.playerName(),
-                                    replay.replayId().toString(),
-                                    "manual_review",
-                                    replay, actor);
-                    return upload.thenCompose(submission ->
-                                    CompletableFuture.supplyAsync(
-                                            () -> archiveUploaded(
-                                                    replayId,
-                                                    label,
-                                                    submission),
-                                            ioExecutor));
+                    String session = replayId.toString();
+                    var upload = switch (replay.detector()) {
+                        case "anchor" -> SaasClient.saveWindows(replay.samples().stream()
+                                        .map(sample -> NeuralWindow.archived(AnchorInputFrame.REPLAY, sample)).toList(),
+                                label.isCheat(), replay.playerId(), replay.playerName(), session, "manual_review", replay, actor);
+                        case "xray", "crystal" -> dev.florium.anticheat.neural.NeuralRecording.upload(
+                                replay.detector().equals("xray") ? replay.xraySampleSchema()
+                                        : dev.florium.anticheat.api.neural.CrystalCapture.TICK,
+                                replay.playerId(), replay.playerName(), label.isCheat(), "manual_review",
+                                session, replay.samples(), replay, actor);
+                        default -> SaasClient.saveManualSession(replay.samples(), label.isCheat(),
+                                replay.playerId(), replay.playerName(), session, "manual_review", replay, actor);
+                    };
+                    return upload.thenApplyAsync(submission -> {
+                        if (submission == null || !submission.saved) {
+                            throw new IllegalStateException("SaaS did not acknowledge the dataset session");
+                        }
+                        return archiveLocal(replayId, label);
+                    }, ioExecutor);
                 });
     }
 
-    private SaasClient.DatasetSubmission archiveUploaded(
-            UUID replayId,
-            ManualLabel label,
-            SaasClient.DatasetSubmission submission
-    ) {
-        if (submission == null || !submission.saved) {
-            throw new IllegalStateException(
-                    "SaaS did not acknowledge the dataset session");
-        }
+    private boolean archiveLocal(UUID replayId, ManualLabel label) {
         try {
-            if (!repository.archive(replayId, label)) {
-                throw new IllegalStateException(
-                        "Replay disappeared before local archive");
-            }
+            return repository.archive(replayId, label);
         } catch (IOException exception) {
             throw new CompletionException(exception);
         }
-        return submission;
     }
 
     private void deleteExpiredReplays() {

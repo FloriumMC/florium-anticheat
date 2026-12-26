@@ -29,6 +29,7 @@ public final class Commands implements TabExecutor {
                 new TrainCommand(),
                 new CrashCommand(),
                 new ProfileCommand(),
+                new TeamCommand(),
                 new ManualCommand(),
                 new NpcCommand(),
                 new TopCommand(),

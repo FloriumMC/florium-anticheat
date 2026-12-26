@@ -29,6 +29,7 @@ public final class ManualDecisionGui extends AbstractGui {
     private static final int REPLAY_SLOT = 31;
     private static final int BACK_SLOT = 36;
 
+    private final boolean trainable;
     private final UUID replayId;
     private final int returnPage;
     private final Map<Integer, ManualLabel> decisionBySlot = new HashMap<>();
@@ -39,7 +40,12 @@ public final class ManualDecisionGui extends AbstractGui {
     }
 
     public ManualDecisionGui(Player player, UUID replayId, int returnPage, String detector) {
+        this(player, replayId, returnPage, detector, true);
+    }
+
+    public ManualDecisionGui(Player player, UUID replayId, int returnPage, String detector, boolean trainable) {
         super(player);
+        this.trainable = trainable;
         this.replayId = replayId;
         this.returnPage = Math.max(0, returnPage);
         params(45, "%prefix% &7- " + dev.florium.anticheat.manual.ManualDetectorTag.label(player,detector) + "decision");
@@ -99,7 +105,7 @@ public final class ManualDecisionGui extends AbstractGui {
                 item(
                         Material.LIME_CONCRETE,
                         "&aLEGIT",
-                        List.of("&7Add this session as legitimate data")
+                        List.of(trainable ? "&7Add this session as legitimate data" : "&7Только локальная метка, без обучения")
                 )
         );
         inventory.setItem(
@@ -115,7 +121,7 @@ public final class ManualDecisionGui extends AbstractGui {
                 item(
                         Material.RED_CONCRETE,
                         "&cCHEAT",
-                        List.of("&7Add this session as cheat data")
+                        List.of(trainable ? "&7Add this session as cheat data" : "&7Только локальная метка, без обучения")
                 )
         );
         inventory.setItem(

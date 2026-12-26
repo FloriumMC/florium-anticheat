@@ -1,80 +1,42 @@
 package dev.florium.anticheat.checks.neural.crystal.adapters;
 
 import dev.florium.anticheat.checks.neural.crystal.CrystalInputFrame;
+import dev.florium.anticheat.events.MovementFrameEvent;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
-
-/** Packet rotation history for crystal ticks. Opposite turns must not cancel travel or peaks. */
+/** Motion and action ages advance once per movement packet, independently of server ticks. */
 public final class CrystalMotion {
-    private record Turn(double yaw, double pitch, long time) { }
-    private final Deque<Turn> turns = new ArrayDeque<>();
     private double previousYaw, previousPitch;
-    private double lookYaw, lookPitch, accelYaw, accelPitch;
-    private long lastRotation;
-    private boolean known;
+    private long lastMovement = -1, lastRotation = -1;
+    private long sinceAttack = 255, sincePlace = 255;
 
-    public void rotate(double deltaYaw, double deltaPitch, double toYaw, double toPitch, long now) {
-        if (!Double.isFinite(deltaYaw) || !Double.isFinite(deltaPitch)
-                || !Double.isFinite(toYaw) || !Double.isFinite(toPitch)) return;
-        trim(now);
-        if (turns.size() >= 128) turns.removeFirst();
-        turns.addLast(new Turn(deltaYaw, deltaPitch, now));
-
-        accelYaw = known ? deltaYaw - previousYaw : 0;
-        accelPitch = known ? deltaPitch - previousPitch : 0;
-        previousYaw = deltaYaw;
-        previousPitch = deltaPitch;
-
-        lookYaw = toYaw;
-        lookPitch = toPitch;
-        known = true;
-        if (deltaYaw != 0 || deltaPitch != 0) lastRotation = now;
-    }
-
-    public double lookYaw(double fallback) { return known ? lookYaw : fallback; }
-    public double lookPitch(double fallback) { return known ? lookPitch : fallback; }
-
-    public CrystalInputFrame sample(double millis, boolean placement, int attacks, double distance, double matchedDelay, boolean matched,
-                             double errorYaw, double errorPitch, double switchYaw, double switchPitch,
-                             double attackInterval, long now, boolean attacked, long ticksSinceAttack, long ticksSincePlace) {
-        // The first action must not accumulate minutes of unrelated pre-combat camera movement.
-        trim(now);
-        double yaw = 0, pitch = 0, yawTravel = 0, pitchTravel = 0;
-        double peak = 0, acceleration = 0;
-        int reversals = 0;
-        Turn previous = null;
-        for (Turn turn : turns) {
-            yaw += turn.yaw;
-            pitch += turn.pitch;
-            yawTravel += Math.abs(turn.yaw);
-            pitchTravel += Math.abs(turn.pitch);
-            peak = Math.max(peak, Math.hypot(turn.yaw, turn.pitch));
-            if (previous != null) {
-                double change = Math.hypot(turn.yaw - previous.yaw, turn.pitch - previous.pitch);
-                acceleration = Math.max(acceleration, change);
-                if (turn.yaw * previous.yaw < 0 || turn.pitch * previous.pitch < 0) reversals++;
-            }
-            previous = turn;
-        }
-        double idleMillis = lastRotation == 0 ? 2000 : Math.clamp((now - lastRotation) / 1_000_000.0, 0, 2000);
+    public CrystalInputFrame sample(MovementFrameEvent frame, boolean placement, int attacks,
+                                    double distance, double matchedDelay, boolean matched,
+                                    double errorYaw, double errorPitch, double switchYaw, double switchPitch,
+                                    double attackInterval) {
+        long now = frame.capturedAt();
+        boolean first = lastMovement < 0;
+        long millis = first ? 50 : Math.max(0, now - lastMovement);
+        double yaw = frame.delta().yaw(), pitch = frame.delta().pitch();
+        double accelYaw = first ? 0 : yaw - previousYaw;
+        double accelPitch = first ? 0 : pitch - previousPitch;
+        int reversals = yaw * previousYaw < 0 || pitch * previousPitch < 0 ? 1 : 0;
+        if (yaw != 0 || pitch != 0) lastRotation = now;
+        long idleMillis = lastRotation < 0 ? 2000 : Math.clamp(now - lastRotation, 0, 2000);
+        previousYaw = yaw;
+        previousPitch = pitch;
+        lastMovement = now;
+        sinceAttack = attacks > 0 ? 0 : Math.min(255, sinceAttack + 1);
+        sincePlace = placement ? 0 : Math.min(255, sincePlace + 1);
         return new CrystalInputFrame(millis, placement, attacks, yaw, pitch, distance,
-                matchedDelay, matched, yawTravel, pitchTravel, peak, acceleration, reversals, turns.size(),
+                matchedDelay, matched, Math.abs(yaw), Math.abs(pitch), Math.hypot(yaw, pitch),
+                Math.hypot(accelYaw, accelPitch), reversals, frame.rotationChanged() ? 1 : 0,
                 errorYaw, errorPitch, switchYaw, switchPitch, attackInterval,
-                idleMillis, accelYaw, accelPitch, attacked, ticksSinceAttack, ticksSincePlace);
-    }
-
-    public void endTick() { turns.clear(); }
-
-    private void trim(long now) {
-        while (!turns.isEmpty() && now - turns.getFirst().time > 500_000_000L) turns.removeFirst();
+                idleMillis, accelYaw, accelPitch, attacks > 0, sinceAttack, sincePlace);
     }
 
     public void reset() {
-        endTick();
-        known = false;
-        lastRotation = 0;
-        accelYaw = accelPitch = 0;
+        previousYaw = previousPitch = 0;
+        lastMovement = lastRotation = -1;
+        sinceAttack = sincePlace = 255;
     }
-
 }

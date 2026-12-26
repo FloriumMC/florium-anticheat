@@ -13,6 +13,7 @@ import com.github.retrooper.packetevents.wrapper.play.server.*;
 import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.api.events.FloriumFlagEvent;
 import dev.florium.anticheat.checks.Check;
+import dev.florium.anticheat.api.config.ServerReport.Parameter;
 import dev.florium.anticheat.checks.neural.aim.AimDatasetRecording;
 import dev.florium.anticheat.config.ConfigCache;
 import dev.florium.anticheat.events.ServerTickEvent;
@@ -32,6 +33,8 @@ public class AntibotCheck extends Check {
     public AntibotCheck(PlayerProfile profile) {
         super(profile, "fake_player", Category.NETWORK, "Network (antibot)", "Detects attacks against a simulated player");
         localCfg.put("timeout_ms", 5000);
+        settingDetails.put("timeout_ms", new Parameter("Время ожидания, мс", Parameter.Kind.INTEGER, 0d, null));
+        settingDetails.put("trigger_checks", new Parameter("ID проверок для запуска", Parameter.Kind.STRINGS, null, null));
         localCfg.put("trigger_checks", List.of(
                 "sprint", "attack", "reach", "aim_ml"
         ));

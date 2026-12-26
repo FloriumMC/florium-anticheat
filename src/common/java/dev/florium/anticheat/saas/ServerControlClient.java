@@ -6,6 +6,7 @@ import com.google.gson.JsonParser;
 import dev.florium.anticheat.api.config.ServerReport;
 import dev.florium.anticheat.api.config.ServerReport.Settings;
 import dev.florium.anticheat.checks.Checks;
+import dev.florium.anticheat.society.Society;
 import dev.florium.anticheat.platform.PlatformScheduler;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -31,6 +32,8 @@ final class ServerControlClient implements AutoCloseable {
     private volatile boolean httpWarned;
     private volatile long retryAt;
     private long latestVersion = -1;
+    private volatile boolean uploadingGraph;
+    private long lastGraph;
 
     ServerControlClient(JavaPlugin plugin, HttpClient client, URI endpoint, String key) {
         this.plugin = plugin;
@@ -113,7 +116,25 @@ final class ServerControlClient implements AutoCloseable {
         });
     }
 
+    private void uploadGraph() {
+        long now = System.nanoTime();
+        if (closed || uploadingGraph || lastGraph != 0 && now - lastGraph < Duration.ofSeconds(5).toNanos()) return;
+        lastGraph = now;
+        var snapshot = Society.graph(plugin);
+        uploadingGraph = true;
+        snapshot.thenComposeAsync(graph -> closed
+                ? java.util.concurrent.CompletableFuture.completedFuture(null) : SaasClient.reportSociety(graph))
+                .whenComplete((ignored, failure) -> {
+                    uploadingGraph = false;
+                    if (!closed && failure != null) plugin.getLogger().warning(
+                            "Could not send Society graph (" + diagnostic(failure) + ")");
+                });
+    }
+
     private void receive(JsonObject body, Connection source) {
+        if (body.has("society") && body.get("society").getAsBoolean()) {
+            PlatformScheduler.runGlobal(plugin, this::uploadGraph);
+        }
         long version = body.get("version").getAsLong();
         if (!body.has("rules")) return;
         Settings settings = JSON.fromJson(body, Settings.class);

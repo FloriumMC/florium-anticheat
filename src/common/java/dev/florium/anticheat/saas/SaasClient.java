@@ -222,7 +222,7 @@ public final class SaasClient {
             String detector, JsonObject body, UUID playerId, boolean preview) {
         if (playerId != null) body.addProperty("playerId", playerId.toString());
         if (preview) body.addProperty("preview", true);
-        if (AimCapture.TICK.detector().equals(detector)) {
+        if (AimCapture.PACKETS.detector().equals(detector)) {
             // At most three requests per player reach this point. Park a virtual
             // thread when the shared HTTP budget is busy, never the game thread.
             return awaitInferenceSlot(INFERENCE_SLOTS, () -> postInference(detector, body));
@@ -255,7 +255,7 @@ public final class SaasClient {
         return request("POST", "/v1/neural/" + detector + "/inference", body,
                 requestTimeout, InferenceResponse::parse).whenComplete((response, failure) -> {
             // An unfinished example detector must not change Aim availability.
-            if (AimCapture.TICK.detector().equals(detector)) {
+            if (AimCapture.PACKETS.detector().equals(detector)) {
                 available = failure == null;
                 if (failure == null) WARNED_UNAVAILABLE.set(false);
                 else warnUnavailable(failure);
@@ -308,6 +308,10 @@ public final class SaasClient {
         }
     }
 
+    static CompletableFuture<JsonObject> reportSociety(JsonObject graph) {
+        return request("POST", "/v1/server/society", graph);
+    }
+
     static CompletableFuture<JsonObject> reportServer(dev.florium.anticheat.api.config.ServerReport report) {
         return request("POST", "/v1/server/report", GSON.toJsonTree(report).getAsJsonObject());
     }
@@ -356,7 +360,7 @@ public final class SaasClient {
             String playerName, String sessionId, String context, DatasetActor actor)
     {
         return uploadSessionParts("aim", samples, cheat, playerId, playerName, sessionId, context,
-                null, actor, part -> archivedSamples(AimCapture.TICK, part));
+                null, actor, part -> archivedSamples(AimCapture.PACKETS, part));
     }
 
     public static CompletableFuture<DatasetSubmission> saveManualSession(
@@ -370,7 +374,7 @@ public final class SaasClient {
             String sessionId, String context, ManualReplay replay, DatasetActor actor)
     {
         return uploadSessionParts("aim", samples, cheat, playerId, playerName, sessionId, context,
-                replay, actor, part -> archivedSamples(replay == null ? AimCapture.TICK
+                replay, actor, part -> archivedSamples(replay == null ? AimCapture.PACKETS
                         : replay.aimSampleSchema(part.getFirst().size()), part));
     }
 

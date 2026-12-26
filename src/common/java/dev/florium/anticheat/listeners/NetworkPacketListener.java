@@ -27,7 +27,7 @@ import dev.florium.anticheat.checks.neural.aim.AimMLCheck;
 import dev.florium.anticheat.checks.neural.aim.AimPositionHistory;
 import dev.florium.anticheat.compat.common.ServerCompatibility;
 import dev.florium.anticheat.config.ConfigCache;
-import dev.florium.anticheat.events.AimFrameEvent;
+import dev.florium.anticheat.events.MovementFrameEvent;
 import dev.florium.anticheat.events.CheckEvents;
 import dev.florium.anticheat.events.ClientTickEvent;
 import dev.florium.anticheat.events.EntityActionEvent;
@@ -38,6 +38,7 @@ import dev.florium.anticheat.events.RotationEvent;
 import dev.florium.anticheat.events.TransactionAck;
 import dev.florium.anticheat.events.UseEntityEvent;
 import dev.florium.anticheat.manual.ManualReviewService;
+import dev.florium.anticheat.neural.NeuralCheckRegistry;
 import dev.florium.anticheat.network.EntityCache;
 import dev.florium.anticheat.network.NetworkDiagnostics;
 import dev.florium.anticheat.platform.PlatformScheduler;
@@ -162,7 +163,6 @@ public final class NetworkPacketListener implements PacketListener {
                 if (profile.getMovementCheckRunner().active()) trackItemUse(event, profile);
             } else if (type == PacketType.Play.Client.CLIENT_TICK_END) {
                 if (hasTickEnd(event)) {
-                    AimMLCheck.endClientTick(profile, receivedAt);
                     if (profile.getMovementCheckRunner().active()) {
                         profile.getMovementCheckRunner().tickEnd(event.getUser().getClientVersion());
                     }
@@ -277,6 +277,7 @@ public final class NetworkPacketListener implements PacketListener {
     private void markTeleport(PlayerProfile profile) {
         profile.getMovementCheckRunner().reset();
         AimMLCheck.invalidateFrame(profile);
+        NeuralCheckRegistry.boundary(profile.getPlayer().getUniqueId());
         profile.setLastTeleport(System.currentTimeMillis());
         profile.setIgnoreFirstTick(true);
     }
@@ -360,15 +361,9 @@ public final class NetworkPacketListener implements PacketListener {
         if (receivedAt - profile.getLastTeleport() < 500L) {
             AimMLCheck.invalidateFrame(profile);
         } else {
-            AimMLCheck.acceptFrame(profile, new AimFrameEvent(
-                    profile,
-                    isTeleporting ? Rotation.ZERO : aimDelta,
-                    hasRotation && !isTeleporting,
-                    hasPosition,
-                    receivedAt,
-                    profile.getTo(),
-                    profile.getMovementInputState().snapshot()
-            ));
+            // One accepted flying packet advances every neural collector exactly once.
+            profile.run(new MovementFrameEvent(aimDelta, hasRotation && !isTeleporting,
+                    hasPosition, receivedAt, next));
         }
 
         profile.run(new GroundStatusEvent(

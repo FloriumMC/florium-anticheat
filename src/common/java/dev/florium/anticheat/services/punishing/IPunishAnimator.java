@@ -7,6 +7,8 @@ public abstract class IPunishAnimator {
     public abstract void startAnim(PlayerProfile profile);
     public abstract void tickAnim(PlayerProfile profile);
     public abstract void endAnim(PlayerProfile profile);
+    /** Release spawned items without accessing a retired player. */
+    public void releaseItems() { }
     /** Stop effects without applying the destructive completion action. */
     public void cancelAnim(PlayerProfile profile) {
     }

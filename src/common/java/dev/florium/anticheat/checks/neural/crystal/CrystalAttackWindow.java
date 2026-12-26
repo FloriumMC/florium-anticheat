@@ -5,14 +5,14 @@ import dev.florium.anticheat.api.neural.CrystalCapture;
 import java.util.ArrayDeque;
 import java.util.List;
 
-/** Keep consecutive ticks across bursts. Only the first hit anchors the open window. */
+/** Keep consecutive movement packets across bursts. Only the first hit anchors the open window. */
 final class CrystalAttackWindow {
     private static final int SIZE = CrystalCapture.TICK.maximumFrames();
     private static final int ANCHOR = SIZE / 2;
     private final ArrayDeque<CrystalInputFrame> history = new ArrayDeque<>(SIZE);
     private int remaining;
 
-    // Actions arrive before the current tick is sampled, so include the attack tick itself.
+    // The next movement packet carries the attack and counts toward the remaining rows.
     boolean start(boolean placement) {
         if (placement || remaining != 0 || history.size() < ANCHOR) return false;
         remaining = SIZE - ANCHOR;

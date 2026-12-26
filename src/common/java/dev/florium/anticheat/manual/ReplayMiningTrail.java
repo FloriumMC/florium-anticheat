@@ -20,7 +20,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Viewer-only mining markers. The live world and its collision stay untouched. */
+/** Viewer-only mining and anchor markers. The live world and its collision stay untouched. */
 final class ReplayMiningTrail {
     private static final AtomicInteger IDS = new AtomicInteger(1_300_000_000);
     private final Player viewer;
@@ -36,15 +36,24 @@ final class ReplayMiningTrail {
         ore = StateTypes.WHITE_CONCRETE.createBlockState(version).getGlobalId();
     }
 
+    void showAnchor(Location location) {
+        var version = PacketEvents.getAPI().getPlayerManager().getUser(viewer).getPacketVersion();
+        showBlock(location, StateTypes.RESPAWN_ANCHOR.createBlockState(version).getGlobalId(), false);
+    }
+
     void show(Location location, boolean targetOre) {
+        showBlock(location, targetOre ? ore : stone, targetOre);
+    }
+
+    private void showBlock(Location location, int state, boolean repeat) {
         var position = new BlockPosition(location.getBlockX(), location.getBlockY(), location.getBlockZ());
-        if (!targetOre && !path.add(position)) return;
+        if (!repeat && !path.add(position)) return;
         int id = IDS.getAndDecrement();
         entities.add(id);
         var manager = PacketEvents.getAPI().getPlayerManager();
         manager.sendPacket(viewer, new WrapperPlayServerSpawnEntity(id, Optional.of(UUID.randomUUID()),
                 EntityTypes.FALLING_BLOCK, new Vector3d(position.x + .5, position.y, position.z + .5),
-                0, 0, 0, targetOre ? ore : stone, Optional.empty()));
+                0, 0, 0, state, Optional.empty()));
         manager.sendPacket(viewer, new WrapperPlayServerEntityMetadata(id,
                 List.of(new EntityData<>(5, EntityDataTypes.BOOLEAN, true))));
     }

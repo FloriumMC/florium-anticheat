@@ -21,7 +21,7 @@ final class AimSampleQuality {
     }
 
     static String rejectionReason(List<List<Double>> sample) {
-        if (sample == null || (sample.size() != CHANNELS && sample.size() != AimCapture.TICK.channels().size())) {
+        if (sample == null || (sample.size() != CHANNELS && sample.size() != AimCapture.PACKETS.channels().size())) {
             return "expected an Aim tick window";
         }
         int length = sample.getFirst() == null
@@ -43,11 +43,10 @@ final class AimSampleQuality {
 
         double energy = 0.0D;
         int validTarget = 0;
-        int attackFrames = 0;
         int rotationFrames = 0;
         double durationMillis = 0.0D;
         for (int index = 0; index < length; index++) {
-            if (sample.size() == AimCapture.TICK.channels().size()) {
+            if (sample.size() == AimCapture.PACKETS.channels().size()) {
                 double yawError = sample.get(AimCapture.TARGET_YAW_ERROR).get(index);
                 boolean missing = yawError == AimCapture.UNAVAILABLE_TARGET_YAW;
                 if (!AimCapture.validGeometry(missing ? 0 : 1, sample.get(2).get(index),
@@ -75,7 +74,7 @@ final class AimSampleQuality {
             double accelYaw = sample.get(10).get(index);
             double accelPitch = sample.get(11).get(index);
             if (validity < -1.0E-6D || validity > 1.000001D
-                    || phase < -1.000001D || phase > 1.000001D
+                    || !unit(phase)
                     || deltaMillis < 1.0D || deltaMillis > 250.0D
                     || distance < 0.0D || distance > 16.0D
                     || actorMovement < 0.0D || actorMovement > 10.0D
@@ -89,9 +88,6 @@ final class AimSampleQuality {
             durationMillis += deltaMillis;
             if (validity >= 0.5D) {
                 validTarget++;
-            }
-            if (Math.abs(phase) <= 0.1D) {
-                attackFrames++;
             }
             if (rotationChanged >= 0.5D) {
                 rotationFrames++;

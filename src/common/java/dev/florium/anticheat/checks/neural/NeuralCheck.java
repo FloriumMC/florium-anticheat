@@ -5,6 +5,7 @@ import dev.florium.anticheat.api.neural.NeuralFlagBuffer;
 import dev.florium.anticheat.checks.Check;
 import dev.florium.anticheat.events.CheckEvents;
 import dev.florium.anticheat.manual.ManualReviewService;
+import dev.florium.anticheat.manual.ManualReplay;
 import dev.florium.anticheat.neural.NeuralRecording;
 import dev.florium.anticheat.neural.NeuralWindow;
 import dev.florium.anticheat.neural.PassiveProfileArchive;
@@ -141,8 +142,20 @@ public abstract class NeuralCheck extends Check {
         });
     }
 
+    protected final void queueReplayPrediction(NeuralWindow input, ManualReplay replay) {
+        queuePrediction(input, (model, result) -> applyPrediction(model, result, replay));
+    }
+
     protected final boolean applyPrediction(String modelId, SaasClient.InferenceResponse result) {
+        return applyPrediction(modelId, result, null);
+    }
+
+    private boolean applyPrediction(String modelId, SaasClient.InferenceResponse result, ManualReplay replay) {
         if (score(modelId, result.probability(), result.threshold(), true)) {
+            if (replay != null) {
+                var prediction = new ManualReplay.Prediction(1, result.probability(), result.probability(), result.threshold());
+                ManualReviewService.captureDetectorReplay(replay.withPrediction(prediction));
+            }
             alert("probability=" + Math.round(result.probability() * 100) + "%", 1);
             return true;
         } else {

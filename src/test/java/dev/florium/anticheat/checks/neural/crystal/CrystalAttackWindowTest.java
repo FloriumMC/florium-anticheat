@@ -1,6 +1,9 @@
 package dev.florium.anticheat.checks.neural.crystal;
 
 import dev.florium.anticheat.checks.neural.crystal.adapters.CrystalMotion;
+import dev.florium.anticheat.events.MovementFrameEvent;
+import dev.florium.anticheat.player.rotation.Rotation;
+import org.bukkit.Location;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -9,9 +12,27 @@ class CrystalAttackWindowTest {
     private final CrystalAttackWindow window = new CrystalAttackWindow();
     private final CrystalMotion motion = new CrystalMotion();
 
+    @Test void packetAgesIgnoreServerTimeAndResetOnBoundaries() {
+        var pose = new Location(null, 0, 0, 0);
+        var turn = new MovementFrameEvent(new Rotation(3, 2), true, false, 500, pose);
+        var hit = motion.sample(turn, true, 2, 0, 0, false, 0, 0, 0, 0, 0);
+        assertEquals(0, hit.ticksSinceAttack());
+        assertEquals(1, hit.packets());
+        var ground = new MovementFrameEvent(Rotation.ZERO, false, false, 500, pose);
+        var idle = motion.sample(ground, false, 0, 0, 0, false, 0, 0, 0, 0, 0);
+        assertEquals(1, idle.ticksSincePlace());
+        assertEquals(1, idle.ticksSinceAttack());
+        assertEquals(-3, idle.accelYaw());
+        assertEquals(0, idle.millis());
+        assertEquals(0, idle.packets());
+        assertEquals(2, tick(1000, false, 0).ticksSinceAttack());
+        motion.reset();
+        assertEquals(255, tick(1001, false, 0).ticksSinceAttack());
+    }
+
     private CrystalInputFrame tick(int index, boolean placement, int hits) {
-        return motion.sample(50, placement, hits, index, 0, false, 0, 0, 0, 0,
-                0, index * 50_000_000L, hits > 0, 0, 0);
+        var frame = new MovementFrameEvent(Rotation.ZERO, false, false, index * 50L, new Location(null, 0, 0, 0));
+        return motion.sample(frame, placement, hits, index, 0, false, 0, 0, 0, 0, 0);
     }
 
     @Test void placementsDoNotStartAndHitsStackWithoutMovingAnchor() {
@@ -33,6 +54,8 @@ class CrystalAttackWindowTest {
         assertEquals(1., fields.get("placement").get(15));
         assertEquals(1., fields.get("placement").get(16));
         assertEquals(2., fields.get("attacksInTick").get(16));
+        assertEquals(fields.get("attackCrystal"), fields.get("attackPhase"));
+        assertEquals(0., fields.get("attackPhase").get(15));
         assertEquals(1., fields.get("attackPhase").get(16));
         assertEquals(1., fields.get("attackCrystal").get(19));
         assertTrue(window.start(false));

@@ -28,6 +28,7 @@ import dev.florium.anticheat.player.RecentHistory;
 import dev.florium.anticheat.saas.SaasClient;
 import dev.florium.anticheat.services.AnimatedPunishService;
 import dev.florium.anticheat.services.ProxyAlertService;
+import dev.florium.anticheat.society.Society;
 import dev.florium.anticheat.utils.MessageUtils;
 import dev.florium.anticheat.utils.config.Translation;
 import io.github.retrooper.packetevents.factory.spigot.SpigotPacketEventsBuilder;
@@ -113,6 +114,7 @@ public class FloriumAC implements Bootstraper {
         resetRuntimeStatistics();
         ConfigUpdater.update(plugin);
         Checks.init();
+        Society.start(plugin);
         Ticks.init();
         ConfigUpdater.update(plugin, "messages.yml", "messages-version");
         ConfigCache.loadConfig();
@@ -210,6 +212,7 @@ public class FloriumAC implements Bootstraper {
         cleanup("runtime training", TrainCommand::shutdown);
         cleanup("commands", this::unregisterCommandHandlers);
         cleanup("monitor holograms", dev.florium.anticheat.services.MonitorHologramService::shutdown);
+        cleanup("society database", Society::stop);
         cleanup("player profiles", Players::shutdown);
         cleanup("passive profile archive", dev.florium.anticheat.neural.PassiveProfileArchive::stop);
         cleanup("animated punishments", AnimatedPunishService::shutdown);

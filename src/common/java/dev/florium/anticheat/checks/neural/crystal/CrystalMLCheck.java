@@ -3,12 +3,10 @@ package dev.florium.anticheat.checks.neural.crystal;
 import dev.florium.anticheat.api.neural.CrystalCapture;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
 import dev.florium.anticheat.checks.neural.crystal.adapters.CrystalMotion;
-import dev.florium.anticheat.events.RotationEvent;
-import dev.florium.anticheat.events.ServerTickEvent;
+import dev.florium.anticheat.events.MovementFrameEvent;
 import dev.florium.anticheat.events.UseEntityEvent;
 import dev.florium.anticheat.geometry.MathUtil;
 import dev.florium.anticheat.manual.ManualReplay;
-import dev.florium.anticheat.manual.ManualReviewService;
 import dev.florium.anticheat.neural.NeuralRecording;
 import dev.florium.anticheat.neural.NeuralWindow;
 import dev.florium.anticheat.platform.PlatformScheduler;
@@ -44,21 +42,17 @@ public final class CrystalMLCheck extends NeuralCheck {
     private long lastAction;
     private long lastAttack;
     private long began;
-    private long lastTickAt;
-    private long lastTick = -1;
     private int tickAttacks;
     private boolean placedThisTick;
     private ActionFeatures tickAction;
     private Location replayLocation;
     private long capturedAt;
-    private long enforcedAttacks;
     private Location previousTarget;
     private UUID world;
     private String playerName;
     private String worldName;
     private UUID playerId;
     private UUID replayTarget;
-    private long tickAttacked = 0, tickPlaced = 0;
 
     public CrystalMLCheck(PlayerProfile profile) {
         super(profile, "crystal", "Crystal (ML)", "Neural crystal interaction detector");
@@ -108,8 +102,6 @@ public final class CrystalMLCheck extends NeuralCheck {
     private void reset() {
         clearWindow();
         window.reset();
-        lastTickAt = 0;
-        lastTick = -1;
         motion.reset();
         resetCombat();
     }
@@ -124,32 +116,22 @@ public final class CrystalMLCheck extends NeuralCheck {
         placements.clear();
         lastAction = 0;
         lastAttack = 0;
-        enforcedAttacks = 0;
         previousTarget = null;
         invalidatePrediction();
     }
 
     @Override
     public synchronized void event(Object event) {
-        // Packet observations and unrelated checks cannot produce crystal samples.
-        if (!(event instanceof RotationEvent || event instanceof ServerTickEvent
+        if (!(event instanceof MovementFrameEvent
                 || event instanceof PlayerInteractEvent || event instanceof UseEntityEvent)) return;
         Player player = profile.getPlayer();
         updatePlayerContext(player);
         long now = System.nanoTime();
-        if (event instanceof RotationEvent rotation) {
-            var delta = rotation.getDelta();
-            motion.rotate(delta.yaw(), delta.pitch(), rotation.getTo().yaw(), rotation.getTo().pitch(), now);
-            return;
-        }
-        if (event instanceof ServerTickEvent tick) {
-            if (lastTick != -1 && tick.getTick() <= lastTick) return;
-            if (lastTick != -1 && tick.getTick() != lastTick + 1) reset();
-            lastTick = tick.getTick();
+        if (event instanceof MovementFrameEvent frame) {
             if (combatExpired(now) && !isPredictionRunning()) {
                 resetCombat();
             }
-            recordTick(player, now);
+            recordMovement(player, frame, now);
             return;
         }
 
@@ -215,12 +197,6 @@ public final class CrystalMLCheck extends NeuralCheck {
         Location target = action.target();
         boolean placement = action.placement();
 
-        if (action.placement()) {
-            tickPlaced = profile.tickBase;
-        } else {
-            tickAttacked = profile.tickBase;
-        }
-
         placements.entrySet().removeIf(entry -> now - entry.getValue() > ACTION_TIMEOUT_NANOS);
         String key = target.getBlockX() + ":" + target.getBlockY() + ":" + target.getBlockZ();
         Long paired = placement ? null : placements.remove(key);
@@ -230,16 +206,16 @@ public final class CrystalMLCheck extends NeuralCheck {
             }
             placements.put(key, now);
         }
-        Location eye = player.getEyeLocation();
+        Location eye = profile.getTo().clone().add(0, player.getEyeHeight(), 0);
         Location aimTarget = target.clone().add(0, placement ? -.5 : 1, 0);
         var bearing = MathUtil.bearing(eye, aimTarget);
         var previous = previousTarget == null ? bearing : MathUtil.bearing(eye, previousTarget);
-        // When actions share a tick, retain both markers and prefer attack target features.
+        // When actions share a packet interval, retain both markers and prefer attack target features.
         if (tickAction == null || !placement || !tickAction.attack()) {
             tickAction = new ActionFeatures(!placement, eye.distance(target),
                     paired == null ? 0 : (now - paired) / 1_000_000.0, paired != null,
-                    MathUtil.wrapDegrees(bearing.yaw() - motion.lookYaw(eye.getYaw())),
-                    bearing.pitch() - motion.lookPitch(eye.getPitch()),
+                    MathUtil.wrapDegrees(bearing.yaw() - eye.getYaw()),
+                    bearing.pitch() - eye.getPitch(),
                     MathUtil.wrapDegrees(bearing.yaw() - previous.yaw()), bearing.pitch() - previous.pitch(),
                     placement || lastAttack == 0 ? 0 : (now - lastAttack) / 1_000_000.0);
         }
@@ -264,14 +240,11 @@ public final class CrystalMLCheck extends NeuralCheck {
                 replayTarget));
     }
 
-    private void recordTick(Player player, long now) {
+    private void recordMovement(Player player, MovementFrameEvent frame, long now) {
         ActionFeatures features = tickAction == null ? ActionFeatures.NONE : tickAction;
-        double deltaMillis = lastTickAt == 0 ? 50 : (now - lastTickAt) / 1_000_000.0;
-        var row = motion.sample(deltaMillis, placedThisTick, tickAttacks, features.distance(),
+        var row = motion.sample(frame, placedThisTick, tickAttacks, features.distance(),
                 features.matchedDelay(), features.matched(), features.errorYaw(), features.errorPitch(),
-                features.switchYaw(), features.switchPitch(), features.attackInterval(), now, features.attack(), profile.tickBase - tickAttacked, profile.tickBase - tickPlaced);
-        motion.endTick();
-        lastTickAt = now;
+                features.switchYaw(), features.switchPitch(), features.attackInterval());
         var completed = window.append(row);
         tickAttacks = 0;
         tickAction = null;
@@ -297,7 +270,7 @@ public final class CrystalMLCheck extends NeuralCheck {
 
     private void recordReplayFrame(Player player, Location target, long now) {
         frames.add(new ManualReplay.Frame((now - began) / 1_000_000,
-                snapshot(player.getLocation(), player.isOnGround(), player.isSprinting(), player.isSneaking()),
+                snapshot(profile.getTo(), player.isOnGround(), player.isSprinting(), player.isSneaking()),
                 snapshot(target, false, false, false)));
     }
 
@@ -309,14 +282,7 @@ public final class CrystalMLCheck extends NeuralCheck {
         rememberWindow(input);
         if (player.getPing() > 500) return;
 
-        ManualReplay replay = snapshotReplay(input);
-        queuePrediction(input, (modelId, result) -> {
-            if (applyPrediction(modelId, result)) {
-                var prediction = new ManualReplay.Prediction(1, result.probability(),
-                        result.probability(), result.threshold());
-                ManualReviewService.captureDetectorReplay(replay.withPrediction(prediction));
-            }
-        });
+        queueReplayPrediction(input, snapshotReplay(input));
     }
 
     private ManualReplay snapshotReplay(NeuralWindow input) {

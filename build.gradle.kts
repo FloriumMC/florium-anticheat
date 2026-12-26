@@ -54,6 +54,8 @@ dependencies {
     compileOnly("org.projectlombok:lombok:1.18.46")
     annotationProcessor("org.projectlombok:lombok:1.18.46")
     testImplementation("org.junit.jupiter:junit-jupiter:5.14.1")
+    // Paper 1.21.11 provides this driver in the server runtime.
+    testRuntimeOnly("org.xerial:sqlite-jdbc:3.49.1.0")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.14.1")
     add(packetCompat.implementationConfigurationName, "org.ow2.asm:asm:9.8")
     add(packetCompat.implementationConfigurationName, "org.ow2.asm:asm-tree:9.8")

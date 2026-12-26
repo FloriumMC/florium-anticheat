@@ -18,7 +18,6 @@ import dev.florium.anticheat.predictionengine.MovementInputState;
 import dev.florium.anticheat.services.AnimatedPunishService.Reason;
 import dev.florium.anticheat.services.AnimatedPunishService;
 import dev.florium.anticheat.services.PlayerSyncState;
-import dev.florium.anticheat.services.punishing.IPunishAnimator;
 import dev.florium.anticheat.society.Society;
 import dev.florium.anticheat.utils.MessageUtils;
 import lombok.Data;
@@ -52,7 +51,7 @@ public final class PlayerProfile {
     public volatile long transactionTime, transactionLastTime, transactionPing;
     public volatile short transactionId;
     public volatile int transactionAwaitingId = Integer.MAX_VALUE;
-    public int airTicks, flagCount, punishAnimation, teleportTicks;
+    public int airTicks, flagCount, teleportTicks;
     public boolean sneaking = false, sprinting = false, ground = false;
     private volatile Location to;
     private volatile Location from;
@@ -60,8 +59,7 @@ public final class PlayerProfile {
     private volatile long attackBlockToTime;
     private long lastTeleport = 0;
     private boolean alerts = true, debug, ignoreExitBan, ignoreFirstTick = true;
-    private Reason punishmentReason;
-    private Check pendingPunishCheck;
+    private volatile boolean exemptAtQuit;
     public final List<Float> probabilities =
             Collections.synchronizedList(new ArrayList<>());
     public Rotation packetRotation = Rotation.ZERO;
@@ -70,7 +68,6 @@ public final class PlayerProfile {
     public volatile float damageCutter = 0;
     public long lastPosition = -1;
 
-    public IPunishAnimator punishAnimator = null;
     public boolean pendingBot = false;
     public int botTicks = -1;
 
@@ -88,8 +85,7 @@ public final class PlayerProfile {
     public String lastKnownVersion = "unknown";
 
     @Getter
-//    private final Society society = new Society(this);
-    private final Society society = null; // todo...
+    private final Society society = new Society(this);
 
     @Getter
     private final CWorld cWorld = new CWorld(this);
@@ -148,7 +144,6 @@ public final class PlayerProfile {
     }
 
     public void run(Object handler) {
-        if (this.society != null) this.society.event(handler);
         CheckEvents.dispatch(handler, checks);
     }
 
@@ -191,27 +186,13 @@ public final class PlayerProfile {
     }
 
     public boolean isPunishmentExempt() {
-        return player.hasPermission("florium.admin");
+        return online ? player.hasPermission("florium.admin") : exemptAtQuit;
     }
 
     public void forcePunish(String check, String info) {
-        PlatformScheduler.runGlobal(FloriumAC.getInstance(), () -> {
-            FloriumAC.bannedPerMinuteCount.incrementAndGet();
-            this.ignoreExitBan = true;
-            this.vl = 0;
-            String banMsg = this.wrapString(ConfigCache.BAN_COMMAND
-                    .replace("%check%", check)
-                    .replace("%info%", info));
-            if (!banMsg.isEmpty() && !isPunishmentExempt()) {
-                Bukkit.dispatchCommand(
-                        Bukkit.getConsoleSender(),
-                        MessageUtils.translateLegacyColors(banMsg)
-                );
-            }
-            this.setPunishmentReason(null);
-            this.setPendingPunishCheck(null);
-        });
+        if (!isPunishmentExempt()) AnimatedPunishService.punishByName(player.getName(), new Reason(check, info), this);
     }
+
     public void runCheckCommand(String command, Check check) {
         String expanded = expandCheckCommand(command, check);
         PlatformScheduler.runGlobal(FloriumAC.getInstance(), () -> {
@@ -230,11 +211,7 @@ public final class PlayerProfile {
     public void forcePunish(Check check) {
         if (isPunishmentExempt()) return;
         PlatformScheduler.runGlobal(FloriumAC.getInstance(), () -> {
-            if (isPunishmentExempt()) {
-                setPunishmentReason(null);
-                setPendingPunishCheck(null);
-                return;
-            }
+            if (isPunishmentExempt()) return;
             FloriumAC.bannedPerMinuteCount.incrementAndGet();
             this.ignoreExitBan = true;
             this.vl = 0;
@@ -258,8 +235,6 @@ public final class PlayerProfile {
                     }
                 }
             }
-            this.setPunishmentReason(null);
-            this.setPendingPunishCheck(null);
         });
     }
 

@@ -55,7 +55,6 @@ public final class PassiveProfileGui extends AbstractGui {
     private final Mode mode;
     private boolean processing;
     private Boolean currentLabel;
-    private final List<Integer> visibleCardIndices = new ArrayList<>();
 
     private PassiveProfileGui(PassiveProfile.Page page, Mode mode) {
         super(null);
@@ -154,6 +153,11 @@ public final class PassiveProfileGui extends AbstractGui {
     }
 
     @Override
+    protected boolean populateSynchronously() {
+        return true;
+    }
+
+    @Override
     protected void createInventory(Inventory inventory) {
         var entry = page.entry();
         if (entry == null) {
@@ -165,11 +169,12 @@ public final class PassiveProfileGui extends AbstractGui {
         overview.add("&7Archived windows &8» &f" + page.total());
         var card = PassiveProfile.Card.from(entry);
         var histories = new ArrayList<Component>();
-        if (card.probabilities().isEmpty()) histories.add(wrapColors("&7No model results yet"));
+        var scores = displayScores(card);
+        if (scores.isEmpty()) histories.add(wrapColors("&7Нет доступных оценок модели"));
         else {
             histories.add(wrapColors("&7Newest scores first"));
-            for (int i = card.probabilities().size() - 1; i >= 0; i--) {
-                histories.add(scoreRow(score(card.probabilities().get(i)), card.modelIdAt(i)));
+            for (int i = scores.size() - 1; i >= 0; i--) {
+                histories.add(scoreRow(score(scores.get(i)), card.modelIdAt(i)));
             }
         }
         put(inventory, 4, Material.PLAYER_HEAD, "&a" + summary.playerName(), overview);
@@ -221,40 +226,49 @@ public final class PassiveProfileGui extends AbstractGui {
                 selected ? List.of() : List.of("&eНажмите, чтобы сохранить метку"));
     }
 
-    private void createReportList(Inventory inventory) {
-        visibleCardIndices.clear();
-        for (int i = 0; i < page.cards().size(); i++) {
-            var card = page.cards().get(i);
-            if (card.probabilities().isEmpty()
-                    || card.probabilities().stream().anyMatch(value -> value == null
-                        || !Double.isFinite(value) || value < 0 || value > 1)
-                    || ("aim".equals(card.detector()) && card.attacks() < PassiveProfile.ATTACKS_PER_REPORT)) {
-                continue;
-            }
-            var scores = card.probabilities();
-            double average = MathUtil.average(scores);
-            var lore = new ArrayList<Component>();
-            lore.add(Component.empty());
-            lore.add(Component.text("Детектор: ", NamedTextColor.GRAY)
-                    .append(Component.text(card.detector() == null || card.detector().isBlank()
-                            ? "неизвестно" : card.detector(), NamedTextColor.WHITE)));
+    private static List<Double> displayScores(PassiveProfile.Card card) {
+        var scores = card.probabilities();
+        if (scores == null || scores.stream().anyMatch(value -> value == null
+                || !Double.isFinite(value) || value < 0 || value > 1)) return List.of();
+        return scores;
+    }
+
+    record ReportPanel(Material material, String title, List<Component> lore) { }
+
+    static ReportPanel reportPanel(PassiveProfile.Card card, boolean manual) {
+        var scores = displayScores(card);
+        var lore = new ArrayList<Component>();
+        lore.add(Component.empty());
+        lore.add(Component.text("Детектор: ", NamedTextColor.GRAY)
+                .append(Component.text(card.detector() == null || card.detector().isBlank()
+                        ? "неизвестно" : card.detector(), NamedTextColor.WHITE)));
+        Material panel = Material.GRAY_STAINED_GLASS_PANE;
+        String title = "&fБез оценки модели";
+        if (!scores.isEmpty()) {
             lore.add(wrapColors("&7Вер.     &8| &7Модель"));
             lore.add(wrapColors("&8&m------------------------"));
             for (int j = 0; j < scores.size(); j++) {
                 lore.add(scoreRow(decimalScore(scores.get(j)), card.modelIdAt(j)));
             }
             lore.add(wrapColors("&8&m------------------------"));
-            lore.add(wrapColors("&7Метка: " + labelText(card.cheatLabel())));
-            if (card.attacks() > 0) lore.add(wrapColors("&7Атак: &f" + card.attacks()));
-            lore.add(wrapColors(!mode.manual() && card.hasReplay()
-                    ? "&eНажмите для просмотра повтора" : "&eНажмите для подробностей"));
-            Material panel = average < 0.25 ? Material.LIME_STAINED_GLASS_PANE
+            double average = MathUtil.average(scores);
+            title = "&fAVG: " + decimalScore(average);
+            panel = average < 0.25 ? Material.LIME_STAINED_GLASS_PANE
                     : average < 0.50 ? Material.YELLOW_STAINED_GLASS_PANE
                     : average < 0.75 ? Material.ORANGE_STAINED_GLASS_PANE
                     : Material.RED_STAINED_GLASS_PANE;
-            int slot = visibleCardIndices.size();
-            visibleCardIndices.add(i);
-            putComponents(inventory, slot, panel, "&fAVG: " + decimalScore(average), lore);
+        }
+        lore.add(wrapColors("&7Метка: " + labelText(card.cheatLabel())));
+        if (card.attacks() > 0) lore.add(wrapColors("&7Атак: &f" + card.attacks()));
+        lore.add(wrapColors(!manual && card.hasReplay()
+                ? "&eНажмите для просмотра повтора" : "&eНажмите для подробностей"));
+        return new ReportPanel(panel, title, lore);
+    }
+
+    private void createReportList(Inventory inventory) {
+        for (int slot = 0; slot < page.cards().size(); slot++) {
+            var panel = reportPanel(page.cards().get(slot), mode.manual());
+            putComponents(inventory, slot, panel.material(), panel.title(), panel.lore());
         }
         put(inventory, 49, Material.PLAYER_HEAD, "&a" + page.summary().playerName(),
                 List.of("&7Archived reports and windows &8» &f" + page.total()));
@@ -280,7 +294,7 @@ public final class PassiveProfileGui extends AbstractGui {
         var entry = page.entry();
         if (processing) return;
         if (entry == null) {
-            if (slot >= 0 && slot < visibleCardIndices.size()) openReport(viewer, name, visibleCardIndices.get(slot));
+            if (slot >= 0 && slot < page.cards().size()) openReport(viewer, name, slot);
             if (slot == 45 && page.index() > 0) open(viewer, name, mode, Math.max(0, page.index() - PassiveProfile.REPORTS_PER_PAGE));
             if (slot == 53 && page.index() + page.cards().size() < page.total()) {
                 open(viewer, name, mode, page.index() + PassiveProfile.REPORTS_PER_PAGE);

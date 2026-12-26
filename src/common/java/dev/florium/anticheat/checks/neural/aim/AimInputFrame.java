@@ -16,7 +16,7 @@ record AimInputFrame(Location actor, Rotation delta, AimKinematics.Motion motion
                 .field("deltaYaw", f -> f.delta.yaw())
                 .field("deltaPitch", f -> f.delta.pitch())
                 .field("targetValid", f -> f.target.location() != null ? 1 : 0)
-                .field("attackPhase", f -> f.attack ? 0 : 1)
+                .field("attackPhase", f -> f.attack ? 1 : 0)
                 .field("deltaMillis", AimInputFrame::deltaMillis)
                 .field("distance", f -> f.target.distance())
                 .field("actorHorizontalMovement", AimInputFrame::movement)

@@ -1,5 +1,5 @@
 # DO NOT TOUCH IT
-config-version: 9
+config-version: 10
 
 # Standard moderation commands take %player% followed by an optional reason.
 web-commands: [kick, ban, tempban, mute, tempmute, warn]
@@ -9,7 +9,7 @@ web-command-templates:
   - 'shame ban %player% {reason}'
   # - 'myplugin punish server %player% %check%'
 
-# /fac punish
+# /fac punish also dispatches this command by name when the player is offline.
 banCommand: "ban %player% 1d Unfair advantage"
 
 # punish animation
@@ -20,8 +20,19 @@ punishEffect: true
 # disables auto fake player spawn
 test: false
 
-# PvP replays are kept only on this game server until a moderator selects
-# LEGIT or CHEAT in /fac manual. SKIP leaves the replay in the local queue.
+# Society tracks only the primary world and its _nether and _the_end dimensions.
+# The spawn radius is horizontal, in blocks, around each world's spawn. Set 0 to disable.
+# Use the fac_event scoreboard tag to exclude participants anywhere.
+society:
+  spawn-radius: 64
+  # Optional circular areas for custom spawns or event arenas. Use the actual world name.
+  # excluded-areas:
+  #   - {world: world, x: 1200, z: -350, radius: 100}
+  excluded-areas: []
+
+# Neural flags stay on this server until a moderator selects LEGIT or CHEAT
+# in /fac manual. Replays without training samples are labelled locally only.
+# SKIP leaves the replay in the local queue.
 manual:
   enabled: true
   # Pending and reviewed local replays are deleted 48 hours after creation.
@@ -30,6 +41,7 @@ manual:
   pre-roll-ms: 2000
   idle-timeout-ms: 5000
   max-duration-ms: 30000
+  # Shorter fights still keep the exact packet window that triggered the flag.
   min-attacks: 2
   max-frames: 600
   max-samples: 64
