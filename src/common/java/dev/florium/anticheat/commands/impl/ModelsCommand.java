@@ -128,8 +128,7 @@ public final class ModelsCommand extends Command {
                     fetch(check, entries -> open(check, entries, 0, page));
                 } else {
                     ModelMenuItem model = models.get(index);
-                    String selection = model.defaultModel() ? "default" : model.id();
-                    if (model.allowed() && !selection.equals(selectedModel(detector))) {
+                    if (model.allowed() && !isSelected(model, selectedModel(detector))) {
                         fetch(detector, entries -> select(model, entries));
                     }
                 }
@@ -148,6 +147,8 @@ public final class ModelsCommand extends Command {
                 Checks.selectModel(detector.check(), selection);
                 player.sendMessage(Component.text("Selected " + current.get().id() + " for " + detector.id(), NamedTextColor.GREEN));
                 open(detector, entries, page, detectorPage);
+            } catch (Checks.ManagedModelException managed) {
+                player.sendMessage(Component.text(managed.getMessage(), NamedTextColor.RED));
             } catch (Exception failure) {
                 FloriumAC.getInstance().getLogger().log(Level.WARNING, "Cannot save model selection", failure);
                 player.sendMessage(Component.text("Could not save the selected model to checks.yml.", NamedTextColor.RED));

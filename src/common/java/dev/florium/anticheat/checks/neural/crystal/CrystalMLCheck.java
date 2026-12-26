@@ -21,9 +21,7 @@ import org.bukkit.event.Event;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,13 +31,10 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** CrystalML: сбор действий, запись окон и оценка новых атак. */
 public final class CrystalMLCheck extends NeuralCheck {
-    private static final int WINDOW_SIZE = CrystalCapture.TICK.maximumFrames();
-    private static final int PRE_ACTION_TICKS = WINDOW_SIZE / 2 - 1;
     private static final long ACTION_TIMEOUT_NANOS = 2_000_000_000L;
     private static final Map<UUID, CrystalMLCheck> INSTANCES = new ConcurrentHashMap<>();
 
-    private final Deque<CrystalInputFrame> preActionTicks = new ArrayDeque<>(PRE_ACTION_TICKS);
-    private final List<CrystalInputFrame> values = new ArrayList<>();
+    private final CrystalAttackWindow window = new CrystalAttackWindow();
     private final List<ManualReplay.Frame> frames = new ArrayList<>();
     private final List<ManualReplay.Action> actions = new ArrayList<>();
     private final Map<String, Long> placements = new HashMap<>();
@@ -51,7 +46,6 @@ public final class CrystalMLCheck extends NeuralCheck {
     private long began;
     private long lastTickAt;
     private long lastTick = -1;
-    private int windowAttacks;
     private int tickAttacks;
     private boolean placedThisTick;
     private ActionFeatures tickAction;
@@ -113,7 +107,7 @@ public final class CrystalMLCheck extends NeuralCheck {
 
     private void reset() {
         clearWindow();
-        preActionTicks.clear();
+        window.reset();
         lastTickAt = 0;
         lastTick = -1;
         motion.reset();
@@ -236,14 +230,6 @@ public final class CrystalMLCheck extends NeuralCheck {
             }
             placements.put(key, now);
         }
-        if (replayLocation == null) {
-            if (preActionTicks.size() != PRE_ACTION_TICKS) return;
-            values.addAll(preActionTicks);
-            began = now;
-            capturedAt = System.currentTimeMillis();
-            replayTarget = UUID.randomUUID();
-        }
-
         Location eye = player.getEyeLocation();
         Location aimTarget = target.clone().add(0, placement ? -.5 : 1, 0);
         var bearing = MathUtil.bearing(eye, aimTarget);
@@ -264,6 +250,12 @@ public final class CrystalMLCheck extends NeuralCheck {
             tickAttacks++;
         }
         lastAction = now;
+        if (replayLocation == null) {
+            if (!window.start(placement)) return;
+            began = now;
+            capturedAt = System.currentTimeMillis();
+            replayTarget = UUID.randomUUID();
+        }
         replayLocation = target;
         recordReplayFrame(player, target, now);
         actions.add(new ManualReplay.Action((now - began) / 1_000_000,
@@ -280,40 +272,25 @@ public final class CrystalMLCheck extends NeuralCheck {
                 features.switchYaw(), features.switchPitch(), features.attackInterval(), now, features.attack(), profile.tickBase - tickAttacked, profile.tickBase - tickPlaced);
         motion.endTick();
         lastTickAt = now;
-        if (preActionTicks.size() == PRE_ACTION_TICKS) {
-            preActionTicks.removeFirst();
-        }
-        preActionTicks.addLast(row);
-        if (replayLocation == null) return;
-        values.add(row);
-        windowAttacks += tickAttacks;
+        var completed = window.append(row);
         tickAttacks = 0;
         tickAction = null;
         placedThisTick = false;
+        if (replayLocation == null) return;
         recordReplayFrame(player, replayLocation, now);
-        if (values.size() != WINDOW_SIZE) {
-            return;
-        }
-
-        if (windowAttacks > 0) {
-            var input = CrystalInputFrame.window(values);
-            try {
-                captureWindow(input, player);
-            } finally {
-                clearWindow();
-            }
-        } else {
+        if (completed == null) return;
+        try {
+            captureWindow(CrystalInputFrame.window(completed), player);
+        } finally {
             clearWindow();
         }
     }
 
     private void clearWindow() {
-        values.clear();
         frames.clear();
         actions.clear();
         tickAction = null;
         placedThisTick = false;
-        windowAttacks = 0;
         tickAttacks = 0;
         replayLocation = null;
     }

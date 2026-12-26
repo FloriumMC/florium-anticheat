@@ -18,14 +18,38 @@ public record ServerReport(int online, int capacity, double tps, long uptimeSeco
         }
     }
 
-    public record Check(long detections, Rule rule) {
+    public record Check(long detections, Rule rule, String localModel) {
+        public Check(long detections, Rule rule) {
+            this(detections, rule, null);
+        }
+
         public Check {
             if (detections < 0 || rule == null) throw new IllegalArgumentException("Invalid check");
+            if (localModel != null && (rule.model() == null || !validModel(localModel)))
+                throw new IllegalArgumentException("Invalid local model");
         }
     }
 
-    public record Rule(boolean enabled, int vlLimit, int decreaseDamage, List<String> actions, Double bufferLimit) {
+    private static boolean validModel(String model) {
+        return !model.isBlank() && model.length() <= 251 && model.equals(model.strip())
+                && model.chars().noneMatch(Character::isISOControl);
+    }
+
+    /** Reports carry the effective model. A null model in web settings inherits checks.yml. */
+    public record Rule(boolean enabled, int vlLimit, int decreaseDamage, List<String> actions, Double bufferLimit,
+                       String model) {
+        public Rule(boolean enabled, int vlLimit, int decreaseDamage, List<String> actions, Double bufferLimit) {
+            this(enabled, vlLimit, decreaseDamage, actions, bufferLimit, null);
+        }
+
+        public Rule withModel(String id) {
+            return new Rule(enabled, vlLimit, decreaseDamage, actions, bufferLimit, id);
+        }
+
         public Rule {
+            if (model != null && (bufferLimit == null || !validModel(model))) {
+                throw new IllegalArgumentException("Invalid neural model");
+            }
             actions = List.copyOf(actions);
             if (actions.size() > 64 || java.util.Collections.frequency(actions, "[local]") > 1)
                 throw new IllegalArgumentException("Invalid action count");

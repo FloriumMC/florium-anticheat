@@ -308,6 +308,10 @@ public final class SaasClient {
         }
     }
 
+    static CompletableFuture<JsonObject> reportServer(dev.florium.anticheat.api.config.ServerReport report) {
+        return request("POST", "/v1/server/report", GSON.toJsonTree(report).getAsJsonObject());
+    }
+
     public static CompletableFuture<JsonObject> recordingAction(String detector, UUID player, String name, Boolean cheat,
             String context, DatasetActor actor) {
         JsonObject body = new JsonObject();

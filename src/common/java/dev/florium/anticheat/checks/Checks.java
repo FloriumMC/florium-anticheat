@@ -67,6 +67,7 @@ public class Checks {
     }
 
     private final Map<String, Rule> localRules = new HashMap<>();
+    private Map<String, Rule> webRules = Map.of();
     private final Map<String, LongAdder> detections = new ConcurrentHashMap<>();
     private long appliedVersion;
     private List<String> allowedCommands = CheckAction.DEFAULT_COMMANDS;
@@ -77,6 +78,7 @@ public class Checks {
     public synchronized void init() {
         instances.clear();
         localRules.clear();
+        webRules = Map.of();
         pluginConfig = PluginConfig.LOCAL;
         appliedVersion = 0;
         JavaPlugin plugin = FloriumAC.getInstance();
@@ -109,11 +111,19 @@ public class Checks {
         }
     }
 
+    public static final class ManagedModelException extends IllegalStateException {
+        private ManagedModelException() {
+            super("This model is managed in the Florium panel. Select checks.yml there to change it in game.");
+        }
+    }
+
     public synchronized void selectModel(Class<? extends NeuralCheck> type, String model)
             throws IOException, InvalidConfigurationException {
         if (!(instances.get(type) instanceof NeuralCheck check)) {
             throw new IllegalStateException("Neural check is unavailable");
         }
+        Rule managed = webRules.get(check.label);
+        if (managed != null && managed.model() != null) throw new ManagedModelException();
         var file = new File(FloriumAC.getInstance().getDataFolder(), "checks.yml").toPath();
         var config = new YamlConfiguration();
         config.load(file.toFile());
@@ -133,6 +143,7 @@ public class Checks {
         var parameters = new HashMap<>(check.getConfig());
         parameters.put("model", model);
         check.applyConfig(parameters);
+        localRules.computeIfPresent(check.label, (id, rule) -> rule.withModel(check.model()));
         for (PlayerProfile profile : Players.all()) {
             profile.reloadChecks(type);
         }
@@ -168,7 +179,8 @@ public class Checks {
 
     private Rule rule(Check check) {
         return new Rule(check.enabled, Math.max(-1, check.vlLimit), Math.clamp(check.decreaseDamage, 0, 100),
-                check.actions, check instanceof NeuralCheck neural ? neural.flagBufferLimit() : null);
+                check.actions, check instanceof NeuralCheck neural ? neural.flagBufferLimit() : null,
+                check instanceof NeuralCheck neural ? neural.model() : null);
     }
 
     public void detected(String id) {
@@ -178,9 +190,10 @@ public class Checks {
     public synchronized ServerReport report(int online, int capacity, double tps) {
         Map<String, ServerReport.Check> snapshot = new TreeMap<>();
         for (var check : instances.values()) {
-            if (!localRules.containsKey(check.label)) continue;
+            Rule local = localRules.get(check.label);
+            if (local == null) continue;
             var count = detections.get(check.label);
-            snapshot.put(check.label, new ServerReport.Check(count == null ? 0 : count.sum(), rule(check)));
+            snapshot.put(check.label, new ServerReport.Check(count == null ? 0 : count.sum(), rule(check), local.model()));
         }
         var runtime = Runtime.getRuntime();
         return new ServerReport(online, capacity, tps, java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime() / 1000,
@@ -193,10 +206,12 @@ public class Checks {
         for (var check : instances.values()) {
             Rule local = localRules.get(check.label);
             if (local == null) continue;
-            Rule next = settings.rules().getOrDefault(check.label, local);
+            Rule remote = settings.rules().get(check.label);
+            Rule next = remote == null ? local : remote;
+            if (next.model() == null && local.model() != null) next = next.withModel(local.model());
             if (next.equals(rule(check)) && !next.actions().contains("[local]")) continue;
             var params = new HashMap<>(check.getConfig());
-            check.setActions(next.actions(), allowedCommands, next == local);
+            check.setActions(next.actions(), allowedCommands, remote == null);
             check.enabled = next.enabled();
             check.vlLimit = next.vlLimit();
             check.decreaseDamage = next.decreaseDamage();
@@ -205,6 +220,7 @@ public class Checks {
             params.put("decrease-damage", check.decreaseDamage);
             params.put("actions", check.actions);
             if (next.bufferLimit() != null) params.put("buffer_limit", next.bufferLimit());
+            if (check instanceof NeuralCheck) params.put("model", next.model());
             check.applyConfig(params);
             for (var profile : Players.all()) profile.reloadChecks(check.getClass());
         }
@@ -216,10 +232,12 @@ public class Checks {
             for (var profile : Players.all()) profile.damageCutter = 0;
         }
         pluginConfig = next;
+        webRules = settings.rules();
         appliedVersion = settings.version();
     }
 
     public void shutdown() {
+        webRules = Map.of();
         pluginConfig = PluginConfig.LOCAL;
         appliedVersion = 0;
         detections.clear();

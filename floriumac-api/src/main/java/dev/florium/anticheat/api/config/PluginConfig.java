@@ -48,7 +48,6 @@ public record PluginConfig(String language, Map<String, String> messages, Suppre
     public static final PluginConfig LOCAL = new PluginConfig("local", Map.of(),
             new Suppression(Mode.LOCAL, 60, false, List.of(), List.of()));
     public static final Map<String, Map<String, String>> LANGUAGES = Map.of("en", load("en"), "ru", load("ru"));
-    private static final Pattern TAG = Pattern.compile("<[^<>]*>");
     private static final Pattern VARIABLE = Pattern.compile("%[a-z_]+%");
 
     public PluginConfig {
@@ -72,14 +71,6 @@ public record PluginConfig(String language, Map<String, String> messages, Suppre
         while (vars.find()) if (!source.contains(vars.group())) throw new IllegalArgumentException("Unknown variable");
         String plain = VARIABLE.matcher(value).replaceAll("");
         if (plain.matches(".*%[^%]+%.*")) throw new IllegalArgumentException("Unsupported placeholder");
-        var tags = TAG.matcher(value);
-        while (tags.find()) {
-            String tag = tags.group();
-            if (!source.contains(tag) && !LANGUAGES.get("ru").get(key).contains(tag)
-                    && !tag.matches("</?(?:#[0-9a-fA-F]{6}|b|i|u|white|gray|red|green|yellow|gold|reset)>"))
-                throw new IllegalArgumentException("Unsupported tag");
-        }
-        if (TAG.matcher(value).replaceAll("").contains("<")) throw new IllegalArgumentException("Incomplete tag");
     }
 
     private static Map<String, String> load(String language) {

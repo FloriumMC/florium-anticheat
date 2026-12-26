@@ -1,7 +1,9 @@
 package dev.florium.anticheat.saas;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.florium.anticheat.api.config.ServerReport;
 import dev.florium.anticheat.api.config.ServerReport.Settings;
 import dev.florium.anticheat.checks.Checks;
 import dev.florium.anticheat.platform.PlatformScheduler;
@@ -10,6 +12,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.net.http.WebSocketHandshakeException;
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 
@@ -23,7 +26,11 @@ final class ServerControlClient implements AutoCloseable {
     private volatile Connection current;
     private volatile boolean closed;
     private long previousTick;
-    private volatile boolean warned;
+    private volatile boolean httpFallback;
+    private volatile boolean polling;
+    private volatile boolean httpWarned;
+    private volatile long retryAt;
+    private long latestVersion = -1;
 
     ServerControlClient(JavaPlugin plugin, HttpClient client, URI endpoint, String key) {
         this.plugin = plugin;
@@ -57,14 +64,16 @@ final class ServerControlClient implements AutoCloseable {
         previousTick = now;
         Connection connection = current;
         if (connection != null && now - connection.lastReply > Duration.ofSeconds(35).toNanos()) {
-            connection.disconnect();
+            connection.disconnect("no reply for 35 seconds");
             connection = null;
         }
+        if (httpFallback && !polling) poll(tps);
         if (connection != null) {
             connection.report(tps);
             return;
         }
 
+        if (httpFallback && now - retryAt < 0) return;
         var next = new Connection();
         current = next;
         client.newWebSocketBuilder()
@@ -73,7 +82,7 @@ final class ServerControlClient implements AutoCloseable {
                 .buildAsync(endpoint, next)
                 .whenComplete((socket, error) -> {
                     if (error != null) {
-                        next.disconnect();
+                        next.disconnect(diagnostic(error));
                     } else if (closed || current != next) {
                         socket.abort();
                     } else {
@@ -82,12 +91,55 @@ final class ServerControlClient implements AutoCloseable {
                 });
     }
 
+    private ServerReport snapshot(double tps) {
+        var server = plugin.getServer();
+        return Checks.report(server.getOnlinePlayers().size(), server.getMaxPlayers(), tps);
+    }
+
+    private void poll(double tps) {
+        var report = snapshot(tps);
+        polling = true;
+        SaasClient.reportServer(report).thenAccept(body -> {
+            if (!closed && httpFallback) receive(body, null);
+        }).whenComplete((ignored, error) -> {
+            polling = false;
+            if (closed || !httpFallback) return;
+            if (error == null) {
+                httpWarned = false;
+            } else if (!httpWarned) {
+                httpWarned = true;
+                plugin.getLogger().warning("Settings HTTP fallback failed (" + diagnostic(error) + "). Retrying.");
+            }
+        });
+    }
+
+    private void receive(JsonObject body, Connection source) {
+        long version = body.get("version").getAsLong();
+        if (!body.has("rules")) return;
+        Settings settings = JSON.fromJson(body, Settings.class);
+        PlatformScheduler.runGlobal(plugin, () -> {
+            if (closed || version < latestVersion) return;
+            if (source == null ? !httpFallback : current != source) return;
+            Checks.applySettings(settings);
+            latestVersion = version;
+        });
+    }
+
+    private static String diagnostic(Throwable error) {
+        while (error instanceof java.util.concurrent.CompletionException && error.getCause() != null) {
+            error = error.getCause();
+        }
+        if (error instanceof WebSocketHandshakeException handshake) return "HTTP " + handshake.getResponse().statusCode();
+        if (error instanceof SaasClient.HttpFailure response) return "HTTP " + response.status;
+        return error.getClass().getSimpleName();
+    }
+
     @Override
     public void close() {
         closed = true;
         if (task != null) task.cancel();
         Connection connection = current;
-        if (connection != null) connection.disconnect();
+        if (connection != null) connection.disconnect("shutdown");
     }
 
     private final class Connection implements WebSocket.Listener {
@@ -95,7 +147,6 @@ final class ServerControlClient implements AutoCloseable {
         private volatile WebSocket socket;
         private volatile long lastReply = System.nanoTime();
         private volatile boolean sending;
-        private long latestVersion = -1;
 
         @Override
         public void onOpen(WebSocket opened) {
@@ -106,19 +157,18 @@ final class ServerControlClient implements AutoCloseable {
 
         void report(double tps) {
             if (closed || current != this || sending || socket == null) return;
-            var server = plugin.getServer();
-            var report = Checks.report(server.getOnlinePlayers().size(), server.getMaxPlayers(), tps);
+            var report = snapshot(tps);
             sending = true;
             socket.sendText(JSON.toJson(report), true).whenComplete((ignored, error) -> {
                 sending = false;
-                if (error != null) disconnect();
+                if (error != null) disconnect(diagnostic(error));
             });
         }
 
         @Override
         public CompletionStage<?> onText(WebSocket source, CharSequence data, boolean last) {
             if (closed || current != this || buffer.length() + data.length() > 512 * 1024) {
-                disconnect();
+                disconnect("stale connection or oversized settings");
                 return null;
             }
             buffer.append(data);
@@ -126,18 +176,13 @@ final class ServerControlClient implements AutoCloseable {
                 try {
                     var body = JsonParser.parseString(buffer.toString()).getAsJsonObject();
                     buffer.setLength(0);
-                    long version = body.get("version").getAsLong();
-                    if (body.has("rules") && version >= latestVersion) {
-                        Settings settings = JSON.fromJson(body, Settings.class);
-                        latestVersion = version;
-                        PlatformScheduler.runGlobal(plugin, () -> {
-                            if (!closed && current == this) Checks.applySettings(settings);
-                        });
-                    }
+                    receive(body, this);
+                    if (httpFallback) plugin.getLogger().info("Server WebSocket restored. Settings HTTP polling stopped.");
+                    httpWarned = false;
                     lastReply = System.nanoTime();
-                    warned = false;
+                    httpFallback = false;
                 } catch (RuntimeException invalid) {
-                    disconnect();
+                    disconnect("invalid settings: " + diagnostic(invalid));
                     return null;
                 }
             }
@@ -147,22 +192,24 @@ final class ServerControlClient implements AutoCloseable {
 
         @Override
         public CompletionStage<?> onClose(WebSocket source, int code, String reason) {
-            disconnect();
+            disconnect("close code " + code);
             return null;
         }
 
         @Override
         public void onError(WebSocket source, Throwable error) {
-            disconnect();
+            disconnect(diagnostic(error));
         }
 
-        void disconnect() {
+        void disconnect(String cause) {
             if (current == this) {
-                current = null;
-                if (!closed && !warned) {
-                    warned = true;
-                    plugin.getLogger().warning("Server WebSocket offline. Check saas.url, WebSocket upgrade and token. Retrying.");
+                retryAt = System.nanoTime() + Duration.ofMinutes(1).toNanos();
+                if (!closed && !httpFallback) {
+                    httpFallback = true;
+                    plugin.getLogger().warning("Server WebSocket offline (" + cause
+                            + "). Switching to HTTP settings sync. Retrying WebSocket in 60 seconds.");
                 }
+                current = null;
             }
             if (socket != null) socket.abort();
         }
