@@ -36,6 +36,7 @@ public final class Loader extends JavaPlugin implements UpdateController {
     private Path coreJar;
     private Path previousJar;
     private Path pendingJar;
+    private volatile CoreManifest manifest;
     private boolean startupCoreUpdated;
 
     @Override
@@ -48,9 +49,10 @@ public final class Loader extends JavaPlugin implements UpdateController {
 
         try {
             Files.createDirectories(runtime);
+            manifest = CoreManifest.fetch();
         } catch (IOException failure) {
             getLogger().log(Level.SEVERE,
-                    "Could not create the Florium runtime directory", failure);
+                    "Cannot initialize runtime or verify core against GitHub", failure);
             return;
         }
         // Startup uses the published core even when periodic updates are off.
@@ -234,7 +236,9 @@ public final class Loader extends JavaPlugin implements UpdateController {
         String currentHash = Files.isRegularFile(coreJar) ? sha256(coreJar) : null;
         var response = CoreDownload.httpCheck(settings.uri(), settings.token(), currentHash,
                 settings.connectTimeout(), settings.requestTimeout());
-        return CoreDownload.updateAvailable(response, currentHash);
+        if (!CoreDownload.updateAvailable(response, currentHash)) return false;
+        CoreManifest.fetch().requireCurrent(response.header("X-Florium-Sha256"));
+        return true;
     }
 
     private boolean activateDownloadedCore() {
@@ -299,6 +303,7 @@ public final class Loader extends JavaPlugin implements UpdateController {
         }
         CoreHandle restored = null;
         try {
+            manifest.requireTrusted(sha256(previousJar));
             Files.copy(previousJar, coreJar,
                     StandardCopyOption.REPLACE_EXISTING);
             restored = loadCore(coreJar);
@@ -323,6 +328,7 @@ public final class Loader extends JavaPlugin implements UpdateController {
         }
         CoreHandle restored = null;
         try {
+            manifest.requireTrusted(sha256(previousJar));
             Files.copy(previousJar, coreJar,
                     StandardCopyOption.REPLACE_EXISTING);
             restored = loadCore(coreJar);
@@ -372,7 +378,10 @@ public final class Loader extends JavaPlugin implements UpdateController {
         Files.deleteIfExists(temporary);
         try {
             String hash = verifyDownload(response, temporary, settings.maximum());
+            CoreManifest release = core == null ? manifest : CoreManifest.fetch();
+            release.requireCurrent(hash);
             installOrStage(temporary);
+            manifest = release;
             getLogger().info("Florium core downloaded successfully: " + hash.substring(0, 12));
             return true;
         } finally {
@@ -426,6 +435,8 @@ public final class Loader extends JavaPlugin implements UpdateController {
     }
 
     private CoreHandle loadCore(Path path) throws Exception {
+        String commit = manifest.requireTrusted(sha256(path));
+        getLogger().info("Verified core: https://github.com/FloriumMC/florium-anticheat/commit/" + commit);
         CoreClassLoader classLoader = new CoreClassLoader(
                 new java.net.URL[]{path.toUri().toURL()},
                 getClass().getClassLoader());
@@ -451,6 +462,7 @@ public final class Loader extends JavaPlugin implements UpdateController {
             Files.copy(coreJar, previousJar,
                     StandardCopyOption.REPLACE_EXISTING);
         }
+        manifest.requireCurrent(sha256(pendingJar));
         replace(pendingJar, coreJar);
     }
 

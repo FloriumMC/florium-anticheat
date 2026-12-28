@@ -76,10 +76,11 @@ class SocietyTest {
         assertTrue(index.update(a, origin).isEmpty());
     }
 
-    @Test void oneHourHalfLifeAndReunionWithoutRestoringOldScore(@TempDir Path temp) throws Exception {
+    @Test void slowHourlyDecayAndReunionWithoutRestoringOldScore(@TempDir Path temp) throws Exception {
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
         long hour = TimeUnit.HOURS.toMillis(1);
+        double expectedAfterHour;
         long now = System.currentTimeMillis();
         var path = temp.resolve("society.db");
         try (var store = new SocietyStore(path, Logger.getAnonymousLogger())) {
@@ -87,8 +88,9 @@ class SocietyTest {
             store.remember(b, "Bob", null);
             store.record(a, b, Signal.TRANSFER, now-hour);
             var row = store.lookup(b, null).get().links().getFirst();
-            assertEquals(row.strength()/2, row.probability(now), 1e-10);
-            assertEquals(row.strength()/4, row.probability(now+hour), 1e-10);
+            expectedAfterHour = row.strength() * .9999;
+            assertEquals(expectedAfterHour, row.probability(now), 1e-10);
+            assertEquals(row.strength() * .99980001, row.probability(now+hour), 1e-10);
             double shown = store.graph().get().export(Set.of(), Map.of()).getAsJsonArray("links")
                     .get(0).getAsJsonArray().get(2).getAsInt() / 1000.;
             assertEquals(row.probability(now), shown, .001);
@@ -96,7 +98,7 @@ class SocietyTest {
         try (var store = new SocietyStore(path, Logger.getAnonymousLogger())) {
             store.record(a, b, Signal.NEAR, now);
             var row = store.lookup(b, null).get().links().getFirst();
-            assertTrue(row.probability(now) > .20 && row.probability(now) < .22);
+            assertEquals(expectedAfterHour, row.probability(now), 1e-10);
             assertEquals(1, row.transfers());
         }
     }

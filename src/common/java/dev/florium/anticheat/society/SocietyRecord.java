@@ -6,12 +6,14 @@ import java.util.concurrent.TimeUnit;
 /** One undirected relationship, projected onto the other player's profile. */
 public record SocietyRecord(UUID id, String name, String texture, long nearbySeconds, long movingSeconds,
                             long transfers, long assists, long hits, long kills, long lastSeen, double strength) {
+    private static final double HOURLY_RETENTION = 0.9999; // Lose 0.01% of the current score per hour.
+
     public double probability(long now) {
         return fade(strength, lastSeen, now);
     }
 
     static double fade(double score, long lastSeen, long now) {
-        return score * Math.pow(.5, Math.max(0L, now - lastSeen) / (double) TimeUnit.HOURS.toMillis(1));
+        return score * Math.pow(HOURLY_RETENTION, Math.max(0L, now - lastSeen) / (double) TimeUnit.HOURS.toMillis(1));
     }
 
     // Only the current batch adds evidence. A new encounter cannot revive the historical totals.

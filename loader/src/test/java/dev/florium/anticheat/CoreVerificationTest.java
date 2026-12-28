@@ -30,6 +30,28 @@ class CoreVerificationTest {
     }
 
     @Test
+    void rejectsServerApprovedJarMissingFromGithub() throws Exception {
+        var response = archive("dev/florium/anticheat/FloriumAC.class");
+        String actual = Loader.verifyDownload(response, directory.resolve("core.jar"), 8192);
+        String commit = "a".repeat(40);
+        var release = CoreManifest.parse("0".repeat(64) + " " + "b".repeat(40) + "\r\n" + actual + " " + commit + "\r\n");
+        assertThrows(IOException.class, () -> release.requireCurrent(actual));
+        assertEquals(commit, release.requireTrusted(actual));
+        assertThrows(IOException.class, () -> release.requireTrusted("1".repeat(64)));
+        var single = CoreManifest.parse(actual.toUpperCase() + " " + commit);
+        single.requireCurrent(actual);
+        assertEquals(commit, single.requireTrusted(actual));
+    }
+
+    @Test
+    void rejectsMalformedManifest() {
+        for (String invalid : new String[]{"", "<html>", "a".repeat(63), "b".repeat(65),
+                "g".repeat(64), "a".repeat(64) + " " + "g".repeat(40), ("a".repeat(64) + " " + "b".repeat(40) + "\n").repeat(3)}) {
+            assertThrows(IOException.class, () -> CoreManifest.parse(invalid));
+        }
+    }
+
+    @Test
     void validatesSizeChecksumAndEntrypoint() throws Exception {
         var path = directory.resolve("core.jar");
         var valid = archive("dev/florium/anticheat/FloriumAC.class");
