@@ -103,7 +103,8 @@ public final class ManageCommand extends Command {
                             Component.text(model.allowed() ? "Allowed" : "Denied",
                                     model.allowed() ? NamedTextColor.GREEN : NamedTextColor.RED),
                             Component.text(model.ready() ? "Ready" : "No trained weights", NamedTextColor.GRAY),
-                            Component.text(model.defaultModel() ? "Free model: automatic access" : "Click to change access",
+                            Component.text(model.plan() != null ? "Minimum subscription: " + model.plan()
+                                    : model.defaultModel() ? "Free model: automatic access" : "Click to change access",
                                     NamedTextColor.GRAY));
                 }
                 inventory.setItem(i - from, item);

@@ -69,7 +69,7 @@ public class GhostBlockCheck extends Check {
             lastPlacementAt = -1L;
             resetUnsupported();
         } else if (event instanceof BlockPlaceEvent placed) {
-            if (!player.getUniqueId().equals(placed.getPlayer().getUniqueId())) return;
+            if (!player.getUniqueId().equals(placed.getPlayer().getUniqueId()) || !placed.isCancelled()) return;
             markPlacementAttempt(now);
             prune(now, player.getWorld());
             Location position = placed.getBlockPlaced().getLocation();

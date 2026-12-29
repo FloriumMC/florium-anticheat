@@ -289,7 +289,7 @@ public final class SaasClient {
 
     public record ManagedToken(long id, String server, boolean trusted, boolean active) { }
 
-    public record ManagedModel(String detector, String model, boolean allowed, boolean ready, boolean defaultModel) { }
+    public record ManagedModel(String detector, String model, boolean allowed, boolean ready, boolean defaultModel, String plan) { }
 
     public static CompletableFuture<List<ManagedToken>> managedTokens() {
         return request("GET", "/v1/manage/tokens", null)

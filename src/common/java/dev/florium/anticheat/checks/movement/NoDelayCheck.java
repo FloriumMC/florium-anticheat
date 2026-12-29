@@ -3,7 +3,7 @@ package dev.florium.anticheat.checks.movement;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import dev.florium.anticheat.checks.Check;
-import dev.florium.anticheat.events.GroundStatusEvent;
+import com.destroystokyo.paper.event.player.PlayerJumpEvent;
 import dev.florium.anticheat.player.PlayerProfile;
 
 public class NoDelayCheck extends Check {
@@ -20,39 +20,34 @@ public class NoDelayCheck extends Check {
             if (!profile.getMovementInputState().snapshot().jump()) delay.release();
             return;
         }
-        if (!(event instanceof GroundStatusEvent move)) return;
+        if (!(event instanceof PlayerJumpEvent jump) || jump.isCancelled()) return;
 
         var input = profile.getMovementInputState().snapshot();
-        boolean grounded = move.isVerificationKnown() ? move.isVerifiedOnGround() : move.isClaimedOnGround();
-        if (lastTeleport != profile.getLastTeleport() || !input.inputKnown() || input.flying()) {
+        if (lastTeleport != profile.getLastTeleport()) {
             lastTeleport = profile.getLastTeleport();
-            delay.move(profile.tickBase, grounded, false, false);
+            delay.release();
+        }
+        if (!input.inputKnown() || !input.jump() || input.flying()) {
+            delay.release();
             return;
         }
 
-        boolean rising = move.isPositionChanged() && move.getTo().getY() > move.getFrom().getY();
-        long elapsed = delay.move(profile.tickBase, grounded, rising, input.jump());
+        long elapsed = delay.jump(profile.tickBase);
         if (elapsed < JumpDelay.TICKS) {
-            profile.getPlayer().teleportAsync(move.getFrom());
+            profile.getPlayer().teleportAsync(jump.getFrom());
             alert("dt=" + elapsed, 1);
         }
     }
 
     static final class JumpDelay {
         static final int TICKS = 10;
-        private boolean wasGrounded;
         private long lastJump = -1;
 
         void release() {
             lastJump = -1;
         }
 
-        long move(long tick, boolean grounded, boolean rising, boolean held) {
-            boolean takeoff = wasGrounded && !grounded && rising;
-            wasGrounded = grounded;
-            if (!held) release();
-            if (!held || !takeoff) return Long.MAX_VALUE;
-
+        long jump(long tick) {
             long elapsed = lastJump < 0 ? Long.MAX_VALUE : tick - lastJump;
             lastJump = tick;
             return elapsed;
