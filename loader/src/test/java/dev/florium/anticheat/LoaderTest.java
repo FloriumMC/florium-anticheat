@@ -78,10 +78,34 @@ class LoaderTest {
     }
 
     @Test
+    void validatesTransportBeforeSendingAnyKey() {
+        for (String invalid : java.util.List.of("http://ac.example.org/cloud", "file:///tmp/test",
+                "https://example.invalid:0", "https://example.invalid:65536",
+                "https://user@example.invalid", "https://example.invalid?query", "https://example.invalid/#hash")) {
+            assertThrows(IllegalArgumentException.class, () -> CoreDownload.updateUri(invalid));
+        }
+        assertEquals(URI.create("http://[::1]:4000/cloud/v1/plugin"),
+                CoreDownload.updateUri("http://[::1]:4000/cloud/"));
+    }
+
+    @Test
     void preservesTheReverseProxyPrefix() {
-        assertEquals(URI.create("http://ac.example.org/cloud/v1/plugin"),
-                CoreDownload.updateUri("http://ac.example.org/cloud"));
-        assertEquals(URI.create("http://ac.example.org/cloud/v1/plugin"),
-                CoreDownload.updateUri("http://ac.example.org/cloud/"));
+        assertEquals(URI.create("https://ac.example.org/cloud/v1/plugin"),
+                CoreDownload.updateUri("https://ac.example.org/cloud"));
+        assertEquals(URI.create("https://ac.example.org/cloud/v1/plugin"),
+                CoreDownload.updateUri("https://ac.example.org/cloud/"));
+    }
+    @org.junit.jupiter.api.Test
+    void onlyMainUsesGithubManifest() throws Exception {
+        String base = "https://example.org/cloud";
+        for (String value : new String[]{null, "", "  ", "main"}) {
+            var branch = new dev.florium.anticheat.api.config.CoreBranch(value);
+            assertEquals(CoreDownload.updateUri(base), CoreDownload.updateUri(base, branch));
+            assertEquals(true, CoreManifest.source(branch).getPath().endsWith("/floriumac-core.sha256"));
+        }
+        var branch = new dev.florium.anticheat.api.config.CoreBranch("beta-1");
+        assertEquals(base + "/v1/plugin/beta-1", CoreDownload.updateUri(base, branch).toString());
+        org.junit.jupiter.api.Assertions.assertNull(CoreManifest.fetch(branch));
+        assertThrows(IllegalArgumentException.class, () -> new dev.florium.anticheat.api.config.CoreBranch("../beta"));
     }
 }

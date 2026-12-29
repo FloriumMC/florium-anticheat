@@ -7,6 +7,7 @@ import dev.florium.anticheat.events.CheckEvents;
 import dev.florium.anticheat.manual.ManualReviewService;
 import dev.florium.anticheat.manual.ManualReplay;
 import dev.florium.anticheat.neural.NeuralRecording;
+import dev.florium.anticheat.neural.TrainingPreview;
 import dev.florium.anticheat.neural.NeuralWindow;
 import dev.florium.anticheat.neural.PassiveProfileArchive;
 import dev.florium.anticheat.platform.PlatformScheduler;
@@ -16,9 +17,7 @@ import lombok.Getter;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -34,11 +33,9 @@ public abstract class NeuralCheck extends Check {
     private final String detector;
     private volatile String model = "default";
     private String scoringModel;
-    private long predictionGeneration;
-    private boolean predictionRunning;
     private record PredictionWindow(NeuralWindow input, String model,
                                     BiConsumer<String, SaasClient.InferenceResponse> onResult) { }
-    private final Deque<PredictionWindow> pendingPredictions = new ArrayDeque<>();
+    private final PredictionQueue<PredictionWindow> predictions = new PredictionQueue<>();
     private final AtomicLong nextPassiveCapture = new AtomicLong();
     public final NeuralRestoreBuffer restoreBuffer = new NeuralRestoreBuffer();
 
@@ -72,11 +69,10 @@ public abstract class NeuralCheck extends Check {
     }
 
     protected final synchronized void invalidatePrediction() {
-        pendingPredictions.clear();
-        predictionGeneration++;
+        predictions.reset();
     }
 
-    protected final synchronized boolean isPredictionRunning() { return predictionRunning; }
+    protected final synchronized boolean isPredictionRunning() { return predictions.running(); }
 
     public void onRecordingBoundary() {
         onBoundary();
@@ -94,11 +90,19 @@ public abstract class NeuralCheck extends Check {
         queuePrediction(input, this::applyPrediction);
     }
 
-    protected final synchronized void queuePrediction(NeuralWindow input,
+    protected final void queuePrediction(NeuralWindow input,
             BiConsumer<String, SaasClient.InferenceResponse> onResult) {
-        var window = new PredictionWindow(input, model(), onResult);
-        if (pendingPredictions.size() == maxPendingPredictions()) pendingPredictions.removeFirst();
-        pendingPredictions.addLast(window);
+        queuePrediction(input, System.currentTimeMillis(), onResult);
+    }
+
+    protected final synchronized void queuePrediction(NeuralWindow input, long capturedAt,
+            BiConsumer<String, SaasClient.InferenceResponse> onResult) {
+        if (!detector.equals(input.detector())) throw new IllegalArgumentException("Wrong detector");
+        if (!mayRequest()) {
+            predictions.reset();
+            return;
+        }
+        predictions.add(new PredictionWindow(input, model(), onResult), capturedAt, maxPendingPredictions());
         predictPending();
     }
 
@@ -107,39 +111,66 @@ public abstract class NeuralCheck extends Check {
     /** Override only if inference results require additional collector-specific validity checks. */
     protected boolean canApplyPrediction(Player player) { return true; }
 
+    private boolean mayRequest() {
+        if (!enabled || !profile.isOnline() || !CheckEvents.isRemoteEnabled()) return false;
+        var id = profile.getPlayer().getUniqueId();
+        return !SaasClient.inferencePaused(id) && !NeuralRecording.recording(id, detector);
+    }
+
     private void predictPending() {
-        if (predictionRunning || pendingPredictions.isEmpty()) return;
-        var prediction = pendingPredictions.removeFirst();
-        String requestedModel = prediction.model();
-        if (!requestedModel.equals(model())) {
-            pendingPredictions.clear();
+        var ticket = predictions.start(System.currentTimeMillis());
+        if (ticket == null) return;
+        var prediction = ticket.value();
+        Player player = profile.getPlayer();
+        if (!prediction.model().equals(model()) || !mayRequest()) {
+            predictions.reset();
             return;
         }
-        predictionRunning = true;
-        long generation = predictionGeneration;
         long teleport = profile.getLastTeleport();
-        Player player = profile.getPlayer();
+        var id = player.getUniqueId();
+        try {
+            SaasClient.inferNeural(prediction.input(), prediction.model(), id, TrainingPreview.watching(detector, id))
+                    .whenComplete((result, failure) -> {
+                        boolean scheduled = false;
+                        try {
+                            var plugin = FloriumAC.getInstance();
+                            if (plugin != null && plugin.isEnabled()) {
+                                scheduled = PlatformScheduler.runEntity(plugin, player,
+                                        () -> completePrediction(ticket, player, teleport, result, failure),
+                                        () -> discardPendingPrediction(ticket));
+                            }
+                        } finally {
+                            if (!scheduled) discardPendingPrediction(ticket);
+                        }
+                    });
+        } catch (RuntimeException failure) {
+            discardPendingPrediction(ticket);
+            throw failure;
+        }
+    }
 
-        SaasClient.inferNeural(prediction.input(), requestedModel, player.getUniqueId(), false)
-                .whenComplete((result, failure) -> {
-            boolean scheduled = PlatformScheduler.runEntity(FloriumAC.getInstance(), player, () -> {
-                synchronized (this) {
-                    predictionRunning = false;
-                        boolean online = profile.isOnline() && profile.getPlayer() == player && player.isOnline();
-                        boolean current = enabled && online && CheckEvents.isRemoteEnabled()
-                            && requestedModel.equals(model()) && generation == predictionGeneration && teleport == profile.getLastTeleport()
-                            && !NeuralRecording.recording(player.getUniqueId(), detector) && canApplyPrediction(player);
-                    if (current && failure == null && result != null && result.ready()) {
-                        prediction.onResult().accept(result.modelIdOr(requestedModel), result);
-                    } else if (current) {
-                        profile.debug("&7" + detector + " ML: " + (failure == null
-                                ? "model is not ready" : SaasClient.readableMessage(failure)));
-                    }
-                    if (enabled && online) predictPending();
+    private synchronized void completePrediction(PredictionQueue.Window<PredictionWindow> ticket, Player player,
+                                                long teleport, SaasClient.InferenceResponse result, Throwable failure) {
+        if (!predictions.finish(ticket)) return;
+        var prediction = ticket.value();
+        boolean online = profile.isOnline() && profile.getPlayer() == player && player.isOnline();
+        try {
+            if (!online || !enabled || !CheckEvents.isRemoteEnabled() || !prediction.model().equals(model())
+                    || !ticket.fresh(System.currentTimeMillis()) || teleport != profile.getLastTeleport()
+                    || NeuralRecording.recording(player.getUniqueId(), detector) || !canApplyPrediction(player)) return;
+            if (failure == null && result != null) {
+                TrainingPreview.show(detector, player, result.preview());
+                if (result.ready()) {
+                    prediction.onResult().accept(result.modelIdOr(prediction.model()), result);
+                    return;
                 }
-            }, this::discardPendingPrediction);
-            if (!scheduled) discardPendingPrediction();
-        });
+            }
+            profile.debug("&7" + detector + " ML: " + (failure == null
+                    ? "model is not ready" : SaasClient.readableMessage(failure)));
+        } finally {
+            if (enabled && online) predictPending();
+            else predictions.reset();
+        }
     }
 
     protected final void queueReplayPrediction(NeuralWindow input, ManualReplay replay) {
@@ -166,9 +197,8 @@ public abstract class NeuralCheck extends Check {
         return false;
     }
 
-    private synchronized void discardPendingPrediction() {
-        predictionRunning = false;
-        pendingPredictions.clear();
+    private synchronized void discardPendingPrediction(PredictionQueue.Window<PredictionWindow> ticket) {
+        if (predictions.finish(ticket)) predictions.reset();
     }
 
     public record RestoreResult(int submitted, int accepted, int rejected, boolean pendingReview) { }
@@ -176,7 +206,6 @@ public abstract class NeuralCheck extends Check {
     protected final void rememberWindow(NeuralWindow window) {
         restoreBuffer.add(window);
         if (profile == null || !profile.isOnline()) return;
-        if ("aim".equals(detector) && ManualReviewService.isCapturingCombat()) return;
         long now = System.currentTimeMillis();
         long next = nextPassiveCapture.get();
         if (now >= next && nextPassiveCapture.compareAndSet(next, now + TimeUnit.MINUTES.toMillis(5))) {
@@ -190,7 +219,7 @@ public abstract class NeuralCheck extends Check {
                     new IllegalStateException("Player profile is not initialized"));
         }
         var player = profile.getPlayer();
-        return restoreBuffer.upload(cheat, batch ->
+        return NeuralRecording.track(detector, restoreBuffer.upload(cheat, batch ->
                 SaasClient.saveWindows(batch.samples(), batch.cheat(), player.getUniqueId(), player.getName(),
                         batch.sessionId(), batch.cheat() ? "cheat" : "legit", null, null).thenApply(submission -> {
                 if (submission == null || !submission.saved) {
@@ -199,7 +228,7 @@ public abstract class NeuralCheck extends Check {
                 }
                 return new RestoreResult(batch.samples().size(), submission.samples,
                         submission.rejectedSamples, submission.pendingReview);
-            }));
+            })));
     }
 
     protected final boolean score(String modelId, double probability, double threshold, boolean enforce) {
@@ -249,7 +278,7 @@ public abstract class NeuralCheck extends Check {
     }
 
     @Override
-    public void applyConfig(Map<String, Object> params) {
+    public synchronized void applyConfig(Map<String, Object> params) {
         super.applyConfig(params);
         Object configuredModel = params.get("model");
         String nextModel = configuredModel instanceof String name && !name.isBlank() ? name.strip() : "default";

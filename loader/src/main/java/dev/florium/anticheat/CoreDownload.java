@@ -1,5 +1,7 @@
 package dev.florium.anticheat;
 
+import dev.florium.anticheat.api.config.CoreBranch;
+import dev.florium.anticheat.api.config.SaasEndpoint;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -50,7 +52,7 @@ final class CoreDownload {
             URI uri, String token, String currentHash, int connectTimeout, int requestTimeout,
             long maximum, Consumer<String> progress, String method, boolean headersOnly
     ) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+        HttpURLConnection connection = (HttpURLConnection) SaasEndpoint.require(uri).toURL().openConnection();
         connection.setRequestMethod(method);
         connection.setConnectTimeout(Math.min(connectTimeout, requestTimeout));
         connection.setReadTimeout(requestTimeout);
@@ -134,9 +136,11 @@ final class CoreDownload {
     }
 
     static URI updateUri(String baseUrl) {
-        String normalized = baseUrl.endsWith("/")
-                ? baseUrl.substring(0, baseUrl.length() - 1)
-                : baseUrl;
-        return URI.create(normalized + "/v1/plugin");
+        return updateUri(baseUrl, new CoreBranch(null));
+    }
+
+    static URI updateUri(String baseUrl, CoreBranch branch) {
+        String normalized = SaasEndpoint.parse(baseUrl).toASCIIString().replaceFirst("/+$", "");
+        return URI.create(normalized + branch.endpoint());
     }
 }

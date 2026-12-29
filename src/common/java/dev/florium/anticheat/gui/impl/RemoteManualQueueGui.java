@@ -62,7 +62,7 @@ public final class RemoteManualQueueGui extends RemoteManualBrowserGui {
                     ManualReviewService.get().startRemoteReplay(
                             player, item.id, page);
                 } else {
-                    player.openInventory(new RemoteManualDecisionGui(player, item.id, page, item.hasReplay).getInventory());
+                    player.openInventory(new RemoteManualDecisionGui(player, item.id, page, item.hasReplay, item.detector).getInventory());
                 }
             });
         } else if (slot == 45 && page > 0) {

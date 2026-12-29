@@ -1,6 +1,5 @@
 package dev.florium.anticheat.saas;
 
-import dev.florium.anticheat.api.neural.AimCapture;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -39,7 +38,7 @@ public final class SaasClient {
     private static final AtomicBoolean WARNED_UNAVAILABLE = new AtomicBoolean();
     private static final Semaphore INFERENCE_SLOTS = new Semaphore(64, true);
     private static volatile HttpClient httpClient;
-    private static ServerControlClient control;
+    private static volatile ServerControlClient control;
     private static volatile ServerPresenceClient serverPresenceClient;
     private static volatile URI baseUri;
     private static volatile String apiKey = "";
@@ -66,15 +65,26 @@ public final class SaasClient {
         WARNED_UNAVAILABLE.set(false);
         if (!enabled) {
             plugin.getLogger().warning(
-                    "SaaS integration is disabled; ML inference and dataset recording are unavailable.");
+                    "SaaS integration is disabled. Florium checks are paused until a server session is confirmed.");
             return;
         }
 
-        String configuredUrl = config.getString(
-                "saas.url", "http://127.0.0.1:3367");
-        baseUri = URI.create(stripTrailingSlash(configuredUrl));
-        String configuredApiKey = config.getString("saas.api-key", "");
-        apiKey = configuredApiKey.trim();
+        apiKey = config.getString("saas.api-key", "").trim();
+        if (apiKey.isBlank() || "change-me".equalsIgnoreCase(apiKey)) {
+            enabled = false;
+            plugin.getLogger().warning("Set saas.url and saas.api-key in saas.yml to enable Florium checks.");
+            return;
+        }
+        URI endpoint;
+        try {
+            baseUri = dev.florium.anticheat.api.config.SaasEndpoint.parse(
+                    stripTrailingSlash(config.getString("saas.url", "").strip()));
+            endpoint = ServerControlClient.endpoint(baseUri);
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            enabled = false;
+            plugin.getLogger().warning("Invalid saas.url. Check the HTTPS address in saas.yml.");
+            return;
+        }
         int connectTimeout = Math.max(
                 250, config.getInt("saas.connect-timeout-ms", 2000));
         int configuredRequestTimeout = Math.max(
@@ -90,21 +100,8 @@ public final class SaasClient {
                 .build();
 
         startServerPresence(plugin, config);
-        if (!apiKey.isBlank() && !"change-me".equalsIgnoreCase(apiKey)) {
-            try {
-                URI endpoint = ServerControlClient.endpoint(baseUri);
-                control = new ServerControlClient(plugin, httpClient, endpoint, apiKey);
-                control.start();
-            } catch (IllegalArgumentException invalid) {
-                plugin.getLogger().warning("Invalid saas.url. Server settings and metrics are offline.");
-            }
-        }
-        for (var definition : NeuralCheckRegistry.all()) {
-            if (definition.custom()) ensureNeuralDetector(definition.id()).exceptionally(failure -> {
-                plugin.getLogger().warning("SaaS neural detector " + definition.id() + ": " + readableMessage(failure));
-                return null;
-            });
-        }
+        control = new ServerControlClient(plugin, httpClient, endpoint, apiKey);
+        control.start();
         refreshModels().whenComplete((models, failure) -> {
             if (failure == null) {
                 available = true;
@@ -115,6 +112,26 @@ public final class SaasClient {
                         "SaaS is unavailable at startup: " + readableMessage(failure));
             }
         });
+    }
+
+    static void controlReady(ServerControlClient source, JavaPlugin plugin) {
+        if (source != control || !enabled) return;
+        for (var definition : NeuralCheckRegistry.all()) {
+            if (definition.custom()) ensureNeuralDetector(definition.id()).exceptionally(failure -> {
+                plugin.getLogger().warning("SaaS neural detector " + definition.id() + ": " + readableMessage(failure));
+                return null;
+            });
+        }
+    }
+
+    public static void rosterChanged() {
+        var monitor = control;
+        if (monitor != null) monitor.rosterChanged();
+    }
+
+    public static boolean inferencePaused(UUID player) {
+        var monitor = control;
+        return !enabled || monitor != null && monitor.paused(player);
     }
 
     private static void startServerPresence(
@@ -137,8 +154,7 @@ public final class SaasClient {
             serverPresenceClient = client;
             client.start();
         } catch (IllegalArgumentException failure) {
-            plugin.getLogger().warning(
-                    "Server presence is disabled: " + failure.getMessage());
+            plugin.getLogger().warning("Server presence is disabled. Check the WSS address and dedicated API key.");
         }
     }
 
@@ -196,7 +212,7 @@ public final class SaasClient {
         synchronized (SaasClient.class) {
             inFlight = modelsRefreshInFlight;
             if (inFlight != null && !inFlight.isDone()) return inFlight;
-            modelsRefreshInFlight = inFlight = request("GET", "/v1/neural/aim/models", null)
+            modelsRefreshInFlight = inFlight = request("GET", "/v1/neural/models", null)
                     .thenApply(json -> {
                         JsonArray array = json.getAsJsonArray("models");
                         List<ModelInfo> models = new ArrayList<>();
@@ -210,39 +226,31 @@ public final class SaasClient {
     }
 
     public static CompletableFuture<InferenceResponse> inferNeural(NeuralWindow window, String model, UUID playerId, boolean preview) {
+        if (inferencePaused(playerId)) return CompletableFuture.failedFuture(
+                new IllegalStateException("Cloud inference waiting for roster or quota"));
         String detector = window.detector();
-        return ensureNeuralDetector(detector).thenCompose(ignored -> {
+        return ensureNeuralDetector(detector).thenCompose(ignored -> awaitInferenceSlot(INFERENCE_SLOTS, () -> {
+            if (inferencePaused(playerId))
+                return CompletableFuture.failedFuture(new IllegalStateException("Cloud inference paused"));
+            // Materialise the immutable frame after admission, off the entity thread.
             var body = NeuralWindow.samples(List.of(window));
             body.addProperty("model", model);
-            return sendNeuralInference(detector, body, playerId, preview);
-        });
-    }
-
-    private static CompletableFuture<InferenceResponse> sendNeuralInference(
-            String detector, JsonObject body, UUID playerId, boolean preview) {
-        if (playerId != null) body.addProperty("playerId", playerId.toString());
-        if (preview) body.addProperty("preview", true);
-        if (AimCapture.PACKETS.detector().equals(detector)) {
-            // At most three requests per player reach this point. Park a virtual
-            // thread when the shared HTTP budget is busy, never the game thread.
-            return awaitInferenceSlot(INFERENCE_SLOTS, () -> postInference(detector, body));
-        }
-        if (!INFERENCE_SLOTS.tryAcquire()) {
-            return CompletableFuture.failedFuture(new IllegalStateException(
-                    "Too many SaaS inference requests are already in flight"));
-        }
-        try {
-            return postInference(detector, body).whenComplete((value, error) -> INFERENCE_SLOTS.release());
-        } catch (RuntimeException failure) {
-            INFERENCE_SLOTS.release();
-            return CompletableFuture.failedFuture(failure);
-        }
+            if (playerId != null) body.addProperty("playerId", playerId.toString());
+            if (preview) body.addProperty("preview", true);
+            return postInference(detector, body);
+        }));
     }
 
     static <T> CompletableFuture<T> awaitInferenceSlot(Semaphore slots,
             java.util.function.Supplier<CompletableFuture<T>> send) {
         return CompletableFuture.supplyAsync(() -> {
-            slots.acquireUninterruptibly();
+            try {
+                if (!slots.tryAcquire(Math.min(1_000L, requestTimeout.toMillis()), TimeUnit.MILLISECONDS))
+                    throw new IllegalStateException("SaaS inference queue timed out");
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                throw new java.util.concurrent.CompletionException(stopped);
+            }
             try {
                 return send.get().join();
             } finally {
@@ -254,13 +262,20 @@ public final class SaasClient {
     private static CompletableFuture<InferenceResponse> postInference(String detector, JsonObject body) {
         return request("POST", "/v1/neural/" + detector + "/inference", body,
                 requestTimeout, InferenceResponse::parse).whenComplete((response, failure) -> {
-            // An unfinished example detector must not change Aim availability.
-            if (AimCapture.PACKETS.detector().equals(detector)) {
-                available = failure == null;
-                if (failure == null) WARNED_UNAVAILABLE.set(false);
-                else warnUnavailable(failure);
+            if (failure == null) {
+                available = true;
+                WARNED_UNAVAILABLE.set(false);
+            } else if (isTransportFailure(failure)) {
+                available = false;
+                warnUnavailable(failure);
             }
         });
+    }
+
+    private static boolean isTransportFailure(Throwable error) {
+        while (error instanceof java.util.concurrent.CompletionException && error.getCause() != null)
+            error = error.getCause();
+        return error instanceof java.io.IOException;
     }
 
     public record ModelMenuItem(String detector, String id, String name, List<String> lore, String material,
@@ -312,8 +327,8 @@ public final class SaasClient {
         return request("POST", "/v1/server/society", graph);
     }
 
-    static CompletableFuture<JsonObject> reportServer(dev.florium.anticheat.api.config.ServerReport report) {
-        return request("POST", "/v1/server/report", GSON.toJsonTree(report).getAsJsonObject());
+    static CompletableFuture<JsonObject> reportServer(JsonObject report) {
+        return request("POST", "/v1/server/report", report);
     }
 
     public static CompletableFuture<JsonObject> recordingAction(String detector, UUID player, String name, Boolean cheat,
@@ -327,14 +342,17 @@ public final class SaasClient {
         return neuralRequest(detector, "dataset/actions", body);
     }
 
-    public static CompletableFuture<DatasetSubmission> uploadAimRecording(java.nio.file.Path file) {
-        try {
-            var body = HttpRequest.BodyPublishers.ofFile(file);
-            return sendRequest("POST", "/v1/neural/aim/dataset/sessions", body, uploadTimeout,
-                    (json, headers) -> GSON.fromJson(json, DatasetSubmission.class));
-        } catch (java.io.IOException failure) {
-            return CompletableFuture.failedFuture(failure);
-        }
+    public static CompletableFuture<DatasetSubmission> uploadRecording(String detector, java.nio.file.Path file) {
+        NeuralCheckRegistry.require(detector);
+        return ensureNeuralDetector(detector).thenCompose(ignored -> {
+            try {
+                var body = HttpRequest.BodyPublishers.ofFile(file);
+                return sendRequest("POST", "/v1/neural/" + detector + "/dataset/sessions", body, uploadTimeout,
+                        (json, headers) -> GSON.fromJson(json, DatasetSubmission.class));
+            } catch (java.io.IOException failure) {
+                return CompletableFuture.failedFuture(failure);
+            }
+        });
     }
 
     public static CompletableFuture<DatasetSubmission> saveWindows(
@@ -349,33 +367,18 @@ public final class SaasClient {
                         replay, actor, NeuralWindow::samples));
     }
 
-    public static CompletableFuture<DatasetSubmission> saveSession(
-            List<List<List<Double>>> samples, boolean cheat, UUID playerId,
-            String playerName, String sessionId, String context) {
-        return saveSession(samples, cheat, playerId, playerName, sessionId, context, null);
-    }
-
-    public static CompletableFuture<DatasetSubmission> saveSession(
-            List<List<List<Double>>> samples, boolean cheat, UUID playerId,
-            String playerName, String sessionId, String context, DatasetActor actor)
-    {
-        return uploadSessionParts("aim", samples, cheat, playerId, playerName, sessionId, context,
-                null, actor, part -> archivedSamples(AimCapture.PACKETS, part));
-    }
-
-    public static CompletableFuture<DatasetSubmission> saveManualSession(
-            List<List<List<Double>>> samples, boolean cheat, UUID playerId, String playerName,
-            String sessionId, String context, ManualReplay replay) {
-        return saveManualSession(samples, cheat, playerId, playerName, sessionId, context, replay, null);
-    }
-
-    public static CompletableFuture<DatasetSubmission> saveManualSession(
-            List<List<List<Double>>> samples, boolean cheat, UUID playerId, String playerName,
-            String sessionId, String context, ManualReplay replay, DatasetActor actor)
-    {
-        return uploadSessionParts("aim", samples, cheat, playerId, playerName, sessionId, context,
-                replay, actor, part -> archivedSamples(replay == null ? AimCapture.PACKETS
-                        : replay.aimSampleSchema(part.getFirst().size()), part));
+    public static CompletableFuture<DatasetSubmission> saveArchivedSession(
+            NeuralSchema schema, List<List<List<Double>>> samples, boolean cheat, UUID playerId, String name,
+            String session, String context, ManualReplay replay, DatasetActor actor) {
+        if (replay != null && !schema.detector().equals(replay.detector()))
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Replay detector mismatch"));
+        if (!dev.florium.anticheat.neural.ReplayLayouts.requiresLegacyUpload(schema)) {
+            return saveWindows(samples.stream().map(sample -> NeuralWindow.archived(schema, sample)).toList(),
+                    cheat, playerId, name, session, context, replay, actor);
+        }
+        return ensureNeuralDetector(schema.detector()).thenCompose(ignored ->
+                uploadSessionParts(schema.detector(), samples, cheat, playerId, name, session, context,
+                        replay, actor, part -> archivedSamples(schema, part)));
     }
 
     private static <T> CompletableFuture<DatasetSubmission> uploadSessionParts(
@@ -389,8 +392,20 @@ public final class SaasClient {
     }
 
     public static CompletableFuture<List<ReviewItem>> getReviewItems() {
-        return request("GET", "/v1/neural/aim/review?size=100", null)
-                .thenApply(SaasClient::reviewItems);
+        // The moderator browser groups windows by player. Fetch bounded pages and keep ids unique
+        // if new entries arrive between requests.
+        return reviewBatch(0, Integer.MAX_VALUE, new java.util.LinkedHashMap<>());
+    }
+
+    private static CompletableFuture<List<ReviewItem>> reviewBatch(
+            int page, int remaining, java.util.Map<String, ReviewItem> items) {
+        return request("GET", "/v1/neural/review?page=" + page + "&size=100", null).thenCompose(json -> {
+            var batch = reviewItems(json);
+            batch.forEach(item -> items.putIfAbsent(item.id, item));
+            int pages = Math.min(remaining, json.has("pageCount") ? json.get("pageCount").getAsInt() : 1);
+            if (batch.isEmpty() || page + 1 >= pages) return CompletableFuture.completedFuture(List.copyOf(items.values()));
+            return reviewBatch(page + 1, pages, items);
+        });
     }
 
     private static List<ReviewItem> reviewItems(JsonObject json) {
@@ -415,7 +430,7 @@ public final class SaasClient {
     ) {
         return request(
                 "GET",
-                "/v1/neural/aim/review?page=" + page + "&size=45",
+                "/v1/neural/review?page=" + page + "&size=45",
                 null)
                 .thenCompose(json -> {
                     List<ReviewItem> result = new ArrayList<>();
@@ -507,7 +522,7 @@ public final class SaasClient {
     ) {
         JsonObject body = new JsonObject();
         body.addProperty("id", id);
-        return request("POST", "/v1/neural/aim/review/replay", body)
+        return request("POST", "/v1/neural/review/replay", body)
                 .thenApply(json -> GSON.fromJson(
                         json.getAsJsonObject("replay"),
                         ManualReplay.class));
@@ -522,7 +537,7 @@ public final class SaasClient {
         if (actor != null) actor.addTo(body);
         body.addProperty("id", id);
         body.addProperty("action", action);
-        return request("POST", "/v1/neural/aim/review/decision", body)
+        return request("POST", "/v1/neural/review/decision", body)
                 .thenApply(json -> GSON.fromJson(
                         json, ReviewDecision.class));
     }
@@ -534,11 +549,7 @@ public final class SaasClient {
         return body;
     }
 
-    public static CompletableFuture<OperationResponse> removeDatasetPlayer(UUID playerId, String playerName, boolean confirm) {
-        return removeDatasetPlayer(playerId, playerName, confirm, null);
-    }
-
-    public static CompletableFuture<OperationResponse> removeDatasetPlayer(UUID playerId, String playerName, boolean confirm, DatasetActor actor) {
+    public static CompletableFuture<OperationResponse> removeDatasetPlayer(String detector, UUID playerId, String playerName, boolean confirm, DatasetActor actor) {
         JsonObject body = new JsonObject();
         if (actor != null) actor.addTo(body);
         if (playerId != null) {
@@ -546,21 +557,17 @@ public final class SaasClient {
         }
         body.addProperty("playerName", playerName);
         body.addProperty("confirm", confirm);
-        return request("POST", "/v1/neural/aim/dataset/remove-player", body)
+        return neuralRequest(detector, "dataset/remove-player", body)
                 .thenApply(json -> GSON.fromJson(
                         json, OperationResponse.class));
     }
 
-    public static CompletableFuture<OperationResponse> removeDatasetSession(String sessionId, boolean confirm) {
-        return removeDatasetSession(sessionId, confirm, null);
-    }
-
-    public static CompletableFuture<OperationResponse> removeDatasetSession(String sessionId, boolean confirm, DatasetActor actor) {
+    public static CompletableFuture<OperationResponse> removeDatasetSession(String detector, String sessionId, boolean confirm, DatasetActor actor) {
         JsonObject body = new JsonObject();
         if (actor != null) actor.addTo(body);
         body.addProperty("sessionId", sessionId);
         body.addProperty("confirm", confirm);
-        return request("POST", "/v1/neural/aim/dataset/remove-session", body)
+        return neuralRequest(detector, "dataset/remove-session", body)
                 .thenApply(json -> GSON.fromJson(
                         json, OperationResponse.class));
     }
@@ -574,32 +581,31 @@ public final class SaasClient {
         if (actor != null) actor.addTo(body);
         body.addProperty("serverName", serverName);
         body.addProperty("confirm", confirm);
-        return request("POST", "/v1/neural/aim/dataset/remove-server", body)
+        return request("POST", "/v1/neural/dataset/remove-server", body)
                 .thenApply(json -> GSON.fromJson(json, OperationResponse.class));
     }
 
-    public static CompletableFuture<DatasetStats> getDatasetStats() {
-        return request("GET", "/v1/neural/aim/dataset/stats", null)
-                .thenApply(json -> GSON.fromJson(json, DatasetStats.class));
+    public static CompletableFuture<java.util.Map<String, DatasetStats>> getDatasetStats() {
+        return request("GET", "/v1/neural/dataset/stats", null).thenApply(json -> {
+            var result = new java.util.LinkedHashMap<String, DatasetStats>();
+            json.entrySet().forEach(entry -> result.put(entry.getKey(), GSON.fromJson(entry.getValue(), DatasetStats.class)));
+            return result;
+        });
     }
 
-    public static CompletableFuture<OperationResponse> auditDataset(int modelIndex) {
+    public static CompletableFuture<OperationResponse> auditDataset(String detector, int modelIndex) {
         JsonObject body = new JsonObject();
         body.addProperty("modelIndex", modelIndex);
-        return request("POST", "/v1/neural/aim/dataset/audit", body)
+        return neuralRequest(detector, "dataset/audit", body)
                 .thenApply(json -> GSON.fromJson(json, OperationResponse.class));
     }
 
-    public static CompletableFuture<OperationResponse> cleanDataset(int modelIndex, boolean confirm) {
-        return cleanDataset(modelIndex, confirm, null);
-    }
-
-    public static CompletableFuture<OperationResponse> cleanDataset(int modelIndex, boolean confirm, DatasetActor actor) {
+    public static CompletableFuture<OperationResponse> cleanDataset(String detector, int modelIndex, boolean confirm, DatasetActor actor) {
         JsonObject body = new JsonObject();
         if (actor != null) actor.addTo(body);
         body.addProperty("modelIndex", modelIndex);
         body.addProperty("confirm", confirm);
-        return request("POST", "/v1/neural/aim/dataset/clean", body)
+        return neuralRequest(detector, "dataset/clean", body)
                 .thenApply(json -> GSON.fromJson(json, OperationResponse.class));
     }
 
@@ -668,23 +674,10 @@ public final class SaasClient {
                 });
     }
 
-    public static CompletableFuture<TrainingStatus> startTraining(
-            int index, int maximumEpochs) {
-        return request("POST", "/v1/neural/aim/models/" + index + "/train", trainingBody(maximumEpochs))
-                .thenApply(json -> GSON.fromJson(
-                        json.getAsJsonObject("training"), TrainingStatus.class));
-    }
-
     private static JsonObject trainingBody(int epochs) {
         JsonObject body = new JsonObject();
         if (epochs != 0) body.addProperty("maximumEpochs", epochs);
         return body;
-    }
-
-    public static CompletableFuture<TrainingStatus> getTrainingStatus() {
-        return request("GET", "/v1/neural/aim/training", null)
-                .thenApply(json -> GSON.fromJson(
-                        json.getAsJsonObject("training"), TrainingStatus.class));
     }
 
     private static CompletableFuture<JsonObject> request(
@@ -722,6 +715,9 @@ public final class SaasClient {
         if (apiKey != null && !apiKey.isBlank()) {
             builder.header("Authorization", "Bearer " + apiKey);
         }
+        var monitor = control;
+        String session = monitor == null ? null : monitor.session();
+        if (session != null) builder.header("X-Florium-Session", session);
         if (body == null) {
             builder.method(method, HttpRequest.BodyPublishers.noBody());
         } else {
@@ -732,6 +728,12 @@ public final class SaasClient {
                         builder.build(), HttpResponse.BodyHandlers.ofString())
                 .thenApply(response -> {
                     if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                        if (monitor != null && (response.statusCode() == 401 ||
+                                path.equals("/v1/server/report") && (response.statusCode() == 403 || response.statusCode() == 409)))
+                            monitor.authorizationLost(session);
+                        if (monitor != null && response.statusCode() == 429 && path.endsWith("/inference")) {
+                            response.headers().firstValueAsLong("X-Florium-Quota-Retry").ifPresent(monitor::backoff);
+                        }
                         String message = "SaaS HTTP " + response.statusCode()
                                 + " for " + method + " " + path;
                         try {
@@ -870,6 +872,7 @@ public final class SaasClient {
     }
 
     public static final class ModelInfo {
+        public String detector;
         public int index;
         public String name;
         public boolean ready;
@@ -882,7 +885,7 @@ public final class SaasClient {
     }
 
     public static final class TrainingStatus {
-        public String detector = "aim";
+        public String detector;
         public boolean active;
         public int modelIndex;
         public String modelName;
@@ -917,7 +920,7 @@ public final class SaasClient {
     }
 
     public static final class ReviewItem {
-        public String detector = "aim";
+        public String detector;
         public String id;
         public String state;
         public String label;

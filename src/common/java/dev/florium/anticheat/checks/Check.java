@@ -8,6 +8,7 @@ import dev.florium.anticheat.api.config.ServerReport;
 import dev.florium.anticheat.api.discord.DiscordWebhook;
 import dev.florium.anticheat.api.events.FloriumFlagEvent;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
+import dev.florium.anticheat.events.CheckEvents;
 import dev.florium.anticheat.config.ConfigCache;
 import dev.florium.anticheat.platform.PAPIHook;
 import dev.florium.anticheat.platform.PlatformScheduler;
@@ -119,6 +120,7 @@ public abstract class Check {
     }
 
     public void alert(String message, float vl, boolean test) {
+        if (!CheckEvents.isRemoteEnabled()) return;
         if (!test) Checks.detected(label);
         profile.getCheckFlags().merge(label, 1L, Long::sum);
         this.vlBuffer += 1;

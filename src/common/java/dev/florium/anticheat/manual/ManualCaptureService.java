@@ -1,6 +1,7 @@
 package dev.florium.anticheat.manual;
 
 import dev.florium.anticheat.api.neural.PassiveProfile;
+import dev.florium.anticheat.api.neural.NeuralSchema;
 import dev.florium.anticheat.config.ConfigCache;
 import dev.florium.anticheat.neural.PassiveProfileArchive;
 import dev.florium.anticheat.platform.PlatformScheduler.Task;
@@ -212,11 +213,11 @@ public final class ManualCaptureService {
     }
 
     public void addModelSample(
-            UUID playerId,
+            UUID playerId, NeuralSchema schema,
             List<List<Double>> sample, long attackId
     ) {
         if (!accepting || playerId == null) return;
-        List<List<Double>> copy = copyAndValidateSample(sample);
+        ModelSample copy = copyAndValidateSample(schema, sample);
         if (copy == null) {
             return;
         }
@@ -738,7 +739,8 @@ public final class ManualCaptureService {
     private void handleModelSample(CaptureEvent event) {
         ActiveCapture report = reportByAttack.get(event.attackId);
         if (report != null && event.sample != null && report.samples.size() < maxSamples) {
-            report.samples.add(event.sample);
+            if (report.samples.isEmpty() || report.samples.getFirst().schema().equals(event.sample.schema()))
+                report.samples.add(event.sample);
         }
     }
 
@@ -767,7 +769,8 @@ public final class ManualCaptureService {
         if (capture != null && capture.targetId.equals(event.targetId) && capture.attackIds.contains(event.attackId)) {
             active.remove(event.playerId);
             if (capture.attackCount >= minAttacks && capture.frames.size() >= 2) {
-                replay = buildReplay(capture, event.at, replay.samples()).withPrediction(replay.prediction());
+                replay = buildReplay(capture, event.at, replay.samples(), replay.detector(), replay.featureSchema())
+                        .withPrediction(replay.prediction());
             }
         }
         if (!accepting) flag.inventory().complete(ManualReplay.InventorySnapshot.empty());
@@ -790,16 +793,20 @@ public final class ManualCaptureService {
         capture.attackIds.forEach(reportByAttack::remove);
         if (capture.frames.size() < 2) return;
         // Keep the selected dataset window separate from the playback payload.
-        var sample = capture.samples.isEmpty() ? List.<List<Double>>of() : capture.samples.getFirst();
+        var sample = capture.samples.isEmpty() ? null : capture.samples.getFirst();
         var scores = capture.attackIds.stream().map(capture.scores::get)
                 .filter(java.util.Objects::nonNull).toList();
         long endedAt = capture.capturedAt + Math.max(capture.frames.getLast().offsetMillis(),
                 capture.actions.getLast().offsetMillis());
-        PassiveProfileArchive.captureReport(buildReplay(capture, endedAt, List.of()), capture.attackCount,
-                scores.stream().map(ModelScore::probability).toList(), scores.stream().map(ModelScore::modelId).toList(), sample);
+        var replay = buildReplay(capture, endedAt, List.of(), sample == null ? null : sample.schema().detector(),
+                sample == null ? null : sample.schema().version());
+        PassiveProfileArchive.captureReport(replay, capture.attackCount,
+                scores.stream().map(ModelScore::probability).toList(), scores.stream().map(ModelScore::modelId).toList(),
+                sample == null ? List.of() : sample.channels());
     }
 
-    private ManualReplay buildReplay(ActiveCapture capture, long endedAt, List<List<List<Double>>> samples) {
+    private ManualReplay buildReplay(ActiveCapture capture, long endedAt, List<List<List<Double>>> samples,
+                                     String detector, String featureSchema) {
         double averageProbability = capture.predictionCount == 0
                 ? 0.0D
                 : Math.clamp(
@@ -827,7 +834,7 @@ public final class ManualCaptureService {
                 finalizeAttackOutcomes(capture.actions),
                 samples,
                 prediction,
-                ManualReplay.InventorySnapshot.empty()
+                ManualReplay.InventorySnapshot.empty(), detector, featureSchema
         );
     }
 
@@ -857,15 +864,15 @@ public final class ManualCaptureService {
         return List.copyOf(result);
     }
 
-    private static List<List<Double>> copyAndValidateSample(
-            List<List<Double>> sample
-    ) {
+    private record ModelSample(NeuralSchema schema, List<List<Double>> channels) { }
+
+    private static ModelSample copyAndValidateSample(NeuralSchema schema, List<List<Double>> sample) {
         try {
-            dev.florium.anticheat.api.neural.AimCapture.PACKETS.validate(sample);
+            schema.validate(sample);
         } catch (IllegalArgumentException invalid) {
             return null;
         }
-        return sample.stream().map(List::copyOf).toList();
+        return new ModelSample(schema, sample.stream().map(List::copyOf).toList());
     }
 
     private ManualReplay.Snapshot snapshot(
@@ -964,7 +971,7 @@ public final class ManualCaptureService {
             UUID targetId,
             String targetName,
             long at,
-            List<List<Double>> sample,
+            ModelSample sample,
             double probability,
             double threshold,
             Flag flag,
@@ -973,21 +980,21 @@ public final class ManualCaptureService {
             String modelId
     ) {
         private CaptureEvent(EventType type, UUID playerId, String playerName, UUID targetId, String targetName,
-                             long at, List<List<Double>> sample, double probability, double threshold,
+                             long at, ModelSample sample, double probability, double threshold,
                              Flag flag, long attackId, boolean critical) {
             this(type, playerId, playerName, targetId, targetName, at, sample, probability, threshold,
                     flag, attackId, critical, null);
         }
 
         private CaptureEvent(EventType type, UUID playerId, String playerName, UUID targetId, String targetName,
-                             long at, List<List<Double>> sample, double probability, double threshold,
+                             long at, ModelSample sample, double probability, double threshold,
                              Flag flag, long attackId) {
             this(type, playerId, playerName, targetId, targetName, at, sample, probability, threshold,
                     flag, attackId, false);
         }
 
         private CaptureEvent(EventType type, UUID playerId, String playerName, UUID targetId, String targetName,
-                             long at, List<List<Double>> sample, double probability, double threshold,
+                             long at, ModelSample sample, double probability, double threshold,
                              Flag flag) {
             this(type, playerId, playerName, targetId, targetName, at, sample, probability, threshold, flag, 0);
         }
@@ -1040,7 +1047,7 @@ public final class ManualCaptureService {
         private final String worldName;
         private final List<ManualReplay.Frame> frames = new ArrayList<>();
         private final List<ManualReplay.Action> actions = new ArrayList<>();
-        private final List<List<List<Double>>> samples = new ArrayList<>();
+        private final List<ModelSample> samples = new ArrayList<>();
         private final List<Long> attackIds = new ArrayList<>();
         private final Map<Long, ModelScore> scores = new HashMap<>();
         private long lastCombatAt;

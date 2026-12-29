@@ -14,7 +14,7 @@ import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.api.events.FloriumFlagEvent;
 import dev.florium.anticheat.checks.Check;
 import dev.florium.anticheat.api.config.ServerReport.Parameter;
-import dev.florium.anticheat.checks.neural.aim.AimDatasetRecording;
+import dev.florium.anticheat.neural.NeuralRecording;
 import dev.florium.anticheat.config.ConfigCache;
 import dev.florium.anticheat.events.ServerTickEvent;
 import dev.florium.anticheat.events.UseEntityEvent;
@@ -36,7 +36,7 @@ public class AntibotCheck extends Check {
         settingDetails.put("timeout_ms", new Parameter("Время ожидания, мс", Parameter.Kind.INTEGER, 0d, null));
         settingDetails.put("trigger_checks", new Parameter("ID проверок для запуска", Parameter.Kind.STRINGS, null, null));
         localCfg.put("trigger_checks", List.of(
-                "sprint", "attack", "reach", "aim_ml"
+                "sprint", "attack", "reach"
         ));
     }
 
@@ -71,7 +71,7 @@ public class AntibotCheck extends Check {
             lastTarget = e.getTarget();
         } else if (event instanceof FloriumFlagEvent e) {
             if (e.isExperimental()) return;
-            if (ConfigCache.TEST || AimDatasetRecording.recordingCheat(profile.getPlayer().getUniqueId())) return;
+            if (ConfigCache.TEST || NeuralRecording.recordingCheat(profile.getPlayer().getUniqueId())) return;
             List<String> triggers = ((List<?>) localCfg.getOrDefault(
                     "trigger_checks",
                     List.of()

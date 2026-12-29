@@ -97,8 +97,8 @@ dataset:
   status: '&eSaaS dataset: &aLEGIT %legit%&e, &cCHEAT %cheat% &7(total %total%; sessions
     %legit_sessions%/%cheat_sessions%; players %legit_players%/%cheat_players%).'
   recording-count: '&7Players currently being recorded for Aim: %count%.'
-  remove-usage: '%prefix% &e/%command% dataset remove <player> [confirm]'
-  remove-session-usage: '%prefix% &e/%command% dataset remove-session <id> [confirm]'
+  remove-usage: '%prefix% &e/%command% dataset remove <check> <player> [confirm]'
+  remove-session-usage: '%prefix% &e/%command% dataset remove-session <check> <id> [confirm]'
   quarantine-player: '%prefix% &eMoving the player''s dataset to quarantine...'
   search-player: '%prefix% &eSearching for the player''s dataset on SaaS...'
   quarantine-session: '%prefix% &eMoving the session to SaaS quarantine...'

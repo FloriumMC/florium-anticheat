@@ -111,3 +111,34 @@ tasks {
         }
     }
 }
+
+abstract class BuildFloriumCore : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val core: RegularFileProperty
+
+    @get:OutputFile
+    abstract val outputJar: RegularFileProperty
+
+    @TaskAction
+    fun exportCore() {
+        val target = outputJar.get().asFile
+        core.get().asFile.copyTo(target, overwrite = true)
+        logger.lifecycle("Florium core: $target")
+    }
+}
+
+tasks.register<BuildFloriumCore>("buildCore") {
+    group = "build"
+    description = "Build the current core for SaaS. Optional -Pbranch=beta"
+    core.set(tasks.shadowJar.flatMap { it.archiveFile })
+    val filename = providers.gradleProperty("branch").orElse("main").map { raw ->
+        val branch = raw.trim()
+        if (branch.isEmpty() || branch.equals("main", ignoreCase = true)) "floriumac-core.jar"
+        else {
+            require(branch.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))) { "Invalid Florium branch" }
+            "florium-core-$branch.jar"
+        }
+    }
+    outputJar.set(layout.buildDirectory.dir("release").flatMap { dir -> filename.map { dir.file(it) } })
+}

@@ -37,7 +37,7 @@ public final class ServerPresenceClient implements AutoCloseable {
     private final String apiKey;
     private final ScheduledExecutorService reconnectScheduler =
             Executors.newSingleThreadScheduledExecutor(task -> {
-                Thread thread = new Thread(task, "presense_reconncet");
+                Thread thread = new Thread(task, "florium-presence-reconnect");
                 thread.setDaemon(true);
                 return thread;
             });
@@ -60,10 +60,7 @@ public final class ServerPresenceClient implements AutoCloseable {
         if (plugin == null) {
             throw new IllegalArgumentException("Plugin must not be null");
         }
-        if (endpoint == null
-                || (!"ws".equalsIgnoreCase(endpoint.getScheme()) && !"wss".equalsIgnoreCase(endpoint.getScheme()))) {
-            throw new IllegalArgumentException("Presence endpoint must use wss://");
-        }
+        dev.florium.anticheat.api.config.SaasEndpoint.requireWebSocket(endpoint);
         if (apiKey == null || apiKey.isBlank()) {
             throw new IllegalArgumentException("API key must not be empty");
         }
@@ -181,7 +178,7 @@ public final class ServerPresenceClient implements AutoCloseable {
                 return;
             }
 
-            if (CheckEvents.isRemoteEnabled() == enabled) {
+            if (CheckEvents.isPanelEnabled() == enabled) {
                 return;
             }
 

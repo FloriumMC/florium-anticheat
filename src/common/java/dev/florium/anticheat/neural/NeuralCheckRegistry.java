@@ -21,25 +21,54 @@ import java.util.function.Function;
 
 /** Единая регистрация сборщиков: идентификатор, имя модели, класс проверки и схема признаков. */
 public final class NeuralCheckRegistry {
+    /** Optional state shared between profiles, outside the per-player check instances. */
+    public interface Lifecycle {
+        default void position(PlayerProfile profile, long receivedAt) { }
+        default void frameGap(PlayerProfile profile) { }
+        default void boundary(UUID player) { }
+        default void retire(UUID player) { }
+        default void clear() { }
+    }
+
     public record Definition(
             String id, String modelName, Class<? extends NeuralCheck> check, NeuralSchema schema, boolean custom,
-            Function<PlayerProfile, ? extends NeuralCheck> factory) { }
+            Function<PlayerProfile, ? extends NeuralCheck> factory,
+            Lifecycle lifecycle) {
+        public Definition(String id, String modelName, Class<? extends NeuralCheck> check,
+                          NeuralSchema schema, boolean custom, Function<PlayerProfile, ? extends NeuralCheck> factory) {
+            this(id, modelName, check, schema, custom, factory, null);
+        }
+    }
 
     private static final Map<String, Definition> CHECKS = new LinkedHashMap<>();
+    private static volatile List<Definition> definitions = List.of();
+    private static volatile Lifecycle[] lifecycles = new Lifecycle[0];
 
     static {
-        register("aim", AimMLCheck.class, AimMLCheck::new);
-        register("crystal", CrystalMLCheck.class, CrystalMLCheck::new);
+        register(new Definition("aim", "aim-model", AimMLCheck.class, null, false, AimMLCheck::new,
+                new AimMLCheck.History()));
+        register(new Definition("crystal", "crystal-model", CrystalMLCheck.class, null, false, CrystalMLCheck::new,
+                new CrystalMLCheck.History()));
         register("xray", XrayMLCheck.class, XrayMLCheck::new);
         register("anchor", AnchorMLCheck.class, AnchorMLCheck::new);
     }
 
     private NeuralCheckRegistry() { }
 
+    /** The hot packet path reads an immutable snapshot without locking the registry. */
+    public static void position(PlayerProfile profile, long receivedAt) {
+        for (var lifecycle : lifecycles) lifecycle.position(profile, receivedAt);
+    }
+
+    public static void frameGap(PlayerProfile profile) {
+        for (var lifecycle : lifecycles) lifecycle.frameGap(profile);
+    }
+
     public static void boundary(UUID player) {
         if (player == null) {
             return;
         }
+        for (var lifecycle : lifecycles) lifecycle.boundary(player);
         PlayerProfile profile = Players.find(player);
         if (profile == null) {
             return;
@@ -49,6 +78,19 @@ public final class NeuralCheckRegistry {
                 neural.onBoundary();
             }
         }
+    }
+
+    public static void retire(UUID player) {
+        NeuralRecording.stop(player);
+        TrainingPreview.removePlayer(player);
+        for (var lifecycle : lifecycles) lifecycle.retire(player);
+    }
+
+    public static void shutdown() {
+        for (var session : NeuralRecording.progress()) boundary(session.player());
+        for (var lifecycle : lifecycles) lifecycle.clear();
+        NeuralRecording.stopAll();
+        TrainingPreview.clear();
     }
 
     static void changeRecording(UUID player, String detector, Runnable change) {
@@ -100,10 +142,12 @@ public final class NeuralCheckRegistry {
             throw new IllegalArgumentException("Duplicate neural check");
         }
         CHECKS.put(definition.id(), definition);
+        lifecycles = CHECKS.values().stream().map(Definition::lifecycle).filter(Objects::nonNull).toArray(Lifecycle[]::new);
+        definitions = List.copyOf(CHECKS.values());
     }
 
-    public static synchronized List<Definition> all() {
-        return List.copyOf(CHECKS.values());
+    public static List<Definition> all() {
+        return definitions;
     }
 
     public static synchronized Material guiMaterial(String id) {

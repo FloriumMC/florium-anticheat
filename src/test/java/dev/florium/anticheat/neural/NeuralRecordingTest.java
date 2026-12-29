@@ -1,7 +1,6 @@
-package dev.florium.anticheat.checks.neural.aim;
+package dev.florium.anticheat.neural;
 
 import com.google.gson.JsonParser;
-import dev.florium.anticheat.neural.NeuralWindow;
 import dev.florium.anticheat.saas.SaasClient;
 import org.junit.jupiter.api.Test;
 
@@ -15,17 +14,17 @@ import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class AimDatasetRecordingTest {
+class NeuralRecordingTest {
     @Test
     void uploadsOnceAfterLastReservedHitAndRetriesSameFile() throws Exception {
         var requests = new ArrayList<Path>();
         var response = new CompletableFuture<SaasClient.DatasetSubmission>();
         var player = UUID.randomUUID();
         var actor = new SaasClient.DatasetActor("console", "Admin");
-        var session = new AimDatasetRecording.Session(player, "Player", true, "aim_test", actor, file -> {
+        var session = new NeuralRecording.Session(player, "aim", "Player", true, "aim_test", actor, file -> {
             requests.add(file);
             return requests.size() == 1 ? CompletableFuture.failedFuture(new IllegalStateException("offline")) : response;
-        });
+        }, Runnable::run);
         for (int i = 0; i < 60; i++) {
             session.reserve();
             session.finish(new NeuralWindow("aim", Map.of("yaw", List.of((double) i))));
@@ -65,15 +64,15 @@ class AimDatasetRecordingTest {
     void streamsFullPartsInOrderAndFlushesOnlyTheRemainder() throws Exception {
         var requests = new ArrayList<Path>();
         var replies = new ArrayList<CompletableFuture<SaasClient.DatasetSubmission>>();
-        var session = new AimDatasetRecording.Session(UUID.randomUUID(), "Player", false, "legit", null, file -> {
+        var session = new NeuralRecording.Session(UUID.randomUUID(), "anchor", "Player", false, "legit", null, file -> {
             requests.add(file);
             var reply = new CompletableFuture<SaasClient.DatasetSubmission>();
             replies.add(reply);
             return reply;
-        });
+        }, Runnable::run);
         for (int i = 0; i < 300; i++) {
             session.reserve();
-            session.finish(new NeuralWindow("aim", Map.of("yaw", List.of((double) i))));
+            session.finish(new NeuralWindow("anchor", Map.of("yaw", List.of((double) i))));
             assertEquals(i < 127 ? 0 : 1, requests.size());
         }
         session.close();

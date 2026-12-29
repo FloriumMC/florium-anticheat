@@ -1,6 +1,5 @@
 package dev.florium.anticheat.neural;
 
-import dev.florium.anticheat.api.neural.AimCapture;
 import com.google.gson.Gson;
 import dev.florium.anticheat.api.neural.NeuralSchema;
 import dev.florium.anticheat.api.neural.PassiveProfile.Entry;
@@ -99,12 +98,13 @@ public final class PassiveProfileArchive {
         PassiveProfileArchive archive = instance;
         if (archive == null) return;
         var profile = Players.find(replay.playerId());
+        String model = replay.detector() + "-model";
         Summary summary = profile == null
                 ? new Summary(replay.playerId(), replay.playerName(), replay.endedAt(),
-                        "aim-model", Map.of("aim-model", scores))
+                        model, Map.of(model, scores))
                 : snapshot(profile);
-        NeuralSchema schema = channels.isEmpty() ? AimCapture.PACKETS : replay.aimSampleSchema(channels.size());
-        Window window = new Window(replay.replayId(), replay.endedAt(), "aim", schema.version(), channels);
+        NeuralSchema schema = replay.sampleSchema(channels.size());
+        Window window = new Window(replay.replayId(), replay.endedAt(), replay.detector(), schema.version(), channels);
         archive.submit(() -> {
             String playback = encodeReplay(replay);
             var report = new PassiveProfile.CombatReport(attacks, scores, playback, scoreModelIds);
@@ -156,7 +156,7 @@ public final class PassiveProfileArchive {
                 movementSnapshot(frame.actor()), frame.target() == null ? null : movementSnapshot(frame.target()))).toList();
         return new ManualReplay(replay.schemaVersion(), replay.replayId(), replay.playerId(), replay.playerName(),
                 replay.targetId(), replay.targetName(), replay.capturedAt(), replay.endedAt(), replay.worldName(),
-                frames, replay.actions(), List.of(), replay.prediction(), ManualReplay.InventorySnapshot.empty(), replay.detector());
+                frames, replay.actions(), List.of(), replay.prediction(), ManualReplay.InventorySnapshot.empty(), replay.detector(), replay.featureSchema());
     }
 
     private static ManualReplay.Snapshot movementSnapshot(ManualReplay.Snapshot snapshot) {

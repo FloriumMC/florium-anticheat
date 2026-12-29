@@ -2,10 +2,9 @@ package dev.florium.anticheat.manual;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import dev.florium.anticheat.checks.neural.anchor.AnchorInputFrame;
-import dev.florium.anticheat.neural.NeuralWindow;
 import dev.florium.anticheat.FloriumAC;
-import dev.florium.anticheat.checks.neural.aim.AimMLCheck;
+import dev.florium.anticheat.api.neural.NeuralSchema;
+import dev.florium.anticheat.neural.NeuralCheckRegistry;
 import dev.florium.anticheat.gui.impl.ManualDecisionGui;
 import dev.florium.anticheat.gui.impl.ManualQueueGui;
 import dev.florium.anticheat.gui.impl.RemoteManualBrowserGui;
@@ -154,12 +153,12 @@ public final class ManualReviewService {
     }
 
     public static void captureModelSample(
-            UUID playerId,
+            UUID playerId, NeuralSchema schema,
             List<List<Double>> sample, long replayAttackId
     ) {
         ManualReviewService service = instance;
         if (service != null) {
-            service.capture.addModelSample(playerId, sample, replayAttackId);
+            service.capture.addModelSample(playerId, schema, sample, replayAttackId);
         }
     }
 
@@ -188,7 +187,7 @@ public final class ManualReviewService {
         if (player == null) {
             return;
         }
-        AimMLCheck.handleBoundary(player.getUniqueId());
+        NeuralCheckRegistry.boundary(player.getUniqueId());
         ManualReviewService service = instance;
         if (service != null) {
             UUID playerId = player.getUniqueId();
@@ -436,7 +435,8 @@ public final class ManualReviewService {
                                             player,
                                             reviewId,
                                             returnPage,
-                                            true
+                                            true,
+                                            replay.detector()
                                     ).getInventory());
                         }
                     }, () -> {
@@ -590,18 +590,9 @@ public final class ManualReviewService {
                         return CompletableFuture.supplyAsync(() -> archiveLocal(replayId, label), ioExecutor);
                     }
                     String session = replayId.toString();
-                    var upload = switch (replay.detector()) {
-                        case "anchor" -> SaasClient.saveWindows(replay.samples().stream()
-                                        .map(sample -> NeuralWindow.archived(AnchorInputFrame.REPLAY, sample)).toList(),
-                                label.isCheat(), replay.playerId(), replay.playerName(), session, "manual_review", replay, actor);
-                        case "xray", "crystal" -> dev.florium.anticheat.neural.NeuralRecording.upload(
-                                replay.detector().equals("xray") ? replay.xraySampleSchema()
-                                        : dev.florium.anticheat.api.neural.CrystalCapture.TICK,
-                                replay.playerId(), replay.playerName(), label.isCheat(), "manual_review",
-                                session, replay.samples(), replay, actor);
-                        default -> SaasClient.saveManualSession(replay.samples(), label.isCheat(),
-                                replay.playerId(), replay.playerName(), session, "manual_review", replay, actor);
-                    };
+                    var schema = replay.sampleSchema(replay.samples().getFirst().size());
+                    var upload = SaasClient.saveArchivedSession(schema, replay.samples(), label.isCheat(),
+                            replay.playerId(), replay.playerName(), session, "manual_review", replay, actor);
                     return upload.thenApplyAsync(submission -> {
                         if (submission == null || !submission.saved) {
                             throw new IllegalStateException("SaaS did not acknowledge the dataset session");

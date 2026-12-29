@@ -1,7 +1,7 @@
 package dev.florium.anticheat.manual;
 
 import com.google.gson.Gson;
-import dev.florium.anticheat.checks.neural.anchor.AnchorInputFrame;
+import dev.florium.anticheat.neural.ReplayLayouts;
 import com.google.gson.JsonParseException;
 
 import java.io.IOException;
@@ -415,20 +415,8 @@ public final class ManualReplayRepository {
         }
 
         for (List<List<Double>> sample : replay.samples()) {
-            // Keep archived crystal-v2 and crystal-v3 replays viewable.
-            int crystalChannels = sample != null && (sample.size() == 8 || sample.size() == 20)
-                    ? sample.size() : dev.florium.anticheat.api.neural.CrystalCapture.TICK.channels().size();
-            int expectedChannels = switch (replay.detector()) {
-                case "anchor" -> {
-                    if (!AnchorInputFrame.REPLAY.version().equals(replay.featureSchema()))
-                        throw new IllegalArgumentException("Unsupported Anchor replay schema");
-                    AnchorInputFrame.REPLAY.validate(sample);
-                    yield AnchorInputFrame.REPLAY.channels().size();
-                }
-                case "crystal" -> crystalChannels;
-                case "xray" -> replay.xraySampleSchema().channels().size();
-                default -> replay.aimSampleSchema(sample == null ? 0 : sample.size()).channels().size();
-            };
+            int expectedChannels = ReplayLayouts.validatedWidth(replay.detector(), replay.schemaVersion(),
+                    replay.featureSchema(), sample);
             validateSample(sample, expectedChannels);
         }
         ManualReplay.Prediction prediction = replay.prediction();

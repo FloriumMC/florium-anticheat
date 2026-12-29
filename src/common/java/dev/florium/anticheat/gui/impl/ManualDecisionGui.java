@@ -35,10 +35,6 @@ public final class ManualDecisionGui extends AbstractGui {
     private final Map<Integer, ManualLabel> decisionBySlot = new HashMap<>();
     private boolean decisionInFlight;
 
-    public ManualDecisionGui(Player player, UUID replayId, int returnPage) {
-        this(player,replayId,returnPage,"aim");
-    }
-
     public ManualDecisionGui(Player player, UUID replayId, int returnPage, String detector) {
         this(player, replayId, returnPage, detector, true);
     }

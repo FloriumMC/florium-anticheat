@@ -1,5 +1,6 @@
 package dev.florium.anticheat;
 
+import dev.florium.anticheat.api.config.CoreBranch;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -7,10 +8,16 @@ import java.nio.charset.StandardCharsets;
 
 record CoreManifest(Entry current, Entry previous) {
     private static final URI SOURCE = URI.create(
-            "https://raw.githubusercontent.com/FloriumMC/florium-anticheat/core-releases/floriumac-core.sha256");
+            "https://raw.githubusercontent.com/FloriumMC/florium-anticheat/core-releases/");
 
-    static CoreManifest fetch() throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) SOURCE.toURL().openConnection();
+    static URI source(CoreBranch branch) {
+        return branch.main() ? SOURCE.resolve("floriumac-core.sha256") : null;
+    }
+
+    static CoreManifest fetch(CoreBranch branch) throws IOException {
+        URI uri = source(branch);
+        if (uri == null) return null;
+        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setUseCaches(false);
         connection.setConnectTimeout(5000);

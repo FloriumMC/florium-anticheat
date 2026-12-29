@@ -42,6 +42,7 @@ public class AnchorMLCheck extends NeuralCheck {
         super.onBoundary();
         history.clear();
         playback.clear();
+        actions.forEach(action -> NeuralRecording.discard(action.capture()));
         actions.clear();
         attacked = changedSlot = false;
         sincePlacement = 255;

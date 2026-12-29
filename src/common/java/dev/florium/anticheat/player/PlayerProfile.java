@@ -209,9 +209,9 @@ public final class PlayerProfile {
     }
 
     public void forcePunish(Check check) {
-        if (isPunishmentExempt()) return;
+        if (!CheckEvents.isRemoteEnabled() || isPunishmentExempt()) return;
         PlatformScheduler.runGlobal(FloriumAC.getInstance(), () -> {
-            if (isPunishmentExempt()) return;
+            if (!CheckEvents.isRemoteEnabled() || isPunishmentExempt()) return;
             FloriumAC.bannedPerMinuteCount.incrementAndGet();
             this.ignoreExitBan = true;
             this.vl = 0;

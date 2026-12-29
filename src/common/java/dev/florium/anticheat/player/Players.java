@@ -1,13 +1,14 @@
 package dev.florium.anticheat.player;
 
 import dev.florium.anticheat.FloriumAC;
-import dev.florium.anticheat.checks.neural.aim.AimMLCheck;
-import dev.florium.anticheat.checks.neural.crystal.CrystalMLCheck;
+import dev.florium.anticheat.neural.NeuralCheckRegistry;
+import dev.florium.anticheat.neural.NeuralRecording;
 import dev.florium.anticheat.network.EntityCache;
 import dev.florium.anticheat.neural.PassiveProfileArchive;
 import dev.florium.anticheat.platform.LogUtils;
 import dev.florium.anticheat.platform.PlatformScheduler;
 import dev.florium.anticheat.services.AnimatedPunishService;
+import dev.florium.anticheat.saas.SaasClient;
 import dev.florium.anticheat.society.Society;
 import dev.florium.anticheat.utils.MessageUtils;
 import dev.florium.anticheat.utils.config.Translation;
@@ -36,6 +37,7 @@ public final class Players {
     }
 
     public static void init(Player player) {
+        SaasClient.rosterChanged();
         Society.join(player);
         PlayerProfile profile = profiles.get(player.getUniqueId());
         if (profile != null) {
@@ -65,7 +67,9 @@ public final class Players {
     }
 
     public static void unload(Player player) {
-        AimMLCheck.stopRecording(player.getUniqueId());
+        SaasClient.rosterChanged();
+        NeuralRecording.stop(player.getUniqueId());
+        NeuralCheckRegistry.boundary(player.getUniqueId());
         PlayerProfile profile = profiles.get(player.getUniqueId());
         if (profile != null) {
             profile.setExemptAtQuit(player.hasPermission("florium.admin"));
@@ -99,9 +103,8 @@ public final class Players {
                 persistLogs(profile);
             }
         } finally {
+            NeuralCheckRegistry.shutdown();
             profiles.clear();
-            AimMLCheck.clearAllRecordingState();
-            CrystalMLCheck.clearAll();
         }
     }
 
@@ -115,7 +118,7 @@ public final class Players {
 
     private static void evict(UUID playerId, PlayerProfile profile) {
         if (profile.isOnline() || !profiles.remove(playerId, profile)) return;
-        AimMLCheck.clearRecordingState(playerId);
+        NeuralCheckRegistry.retire(playerId);
         EntityCache.untrack(profile.getPlayer().getEntityId());
         PassiveProfileArchive.remember(profile);
         // Log flushing touches the disk; keep it off the server/global tick thread.

@@ -17,6 +17,9 @@ public record NeuralSchema(String detector, String version, List<String> channel
         }
     }
 
+    /** Out-of-range yaw used by signed horizontal features when target geometry is unavailable. */
+    public static final double UNAVAILABLE_TARGET_YAW = 181;
+
     public static NeuralSchema custom(String id, int maximumFrames, List<String> features) {
         var schema = new NeuralSchema(id, id + "-v1", features, maximumFrames);
         schema.validateCustom();
@@ -24,7 +27,7 @@ public record NeuralSchema(String detector, String version, List<String> channel
     }
 
     public void validateCustom() {
-        if (detector.length() > 40 || List.of("aim", "crystal", "xray", "train", "register").contains(detector)
+        if (detector.length() > 40 || List.of("aim", "crystal", "xray", "anchor", "train", "register", "models", "review", "dataset").contains(detector)
                 || !version.equals(detector + "-v1") || maximumFrames > 32 || channels.size() > 32
                 || channels.stream().anyMatch(name -> !name.matches("[a-zA-Z][a-zA-Z0-9_]{0,39}"))
                 || channels.stream().distinct().count() != channels.size()) {

@@ -75,6 +75,11 @@ public final class CrystalMLCheck extends NeuralCheck {
         }
     }
 
+    public static final class History implements dev.florium.anticheat.neural.NeuralCheckRegistry.Lifecycle {
+        @Override public void retire(UUID player) { CrystalMLCheck.retire(player); }
+        @Override public void clear() { clearAll(); }
+    }
+
     public static void retire(UUID player) {
         boundary(player);
         INSTANCES.remove(player);

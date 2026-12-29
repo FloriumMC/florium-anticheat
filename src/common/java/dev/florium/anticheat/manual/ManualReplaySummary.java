@@ -28,11 +28,11 @@ public record ManualReplaySummary(
             long capturedAt,long endedAt,int frameCount,int actionCount,int sampleCount,int attackCount,int hitCount,
             int missCount,ManualReplay.Prediction prediction) {
         this(replayId,playerId,playerName,targetId,targetName,capturedAt,endedAt,frameCount,actionCount,sampleCount,
-                attackCount,hitCount,missCount,prediction,"aim");
+                attackCount,hitCount,missCount,prediction,dev.florium.anticheat.neural.ReplayLayouts.UNTAGGED);
     }
 
     public ManualReplaySummary {
-        detector = detector == null ? "aim" : detector;
+        detector = detector == null ? dev.florium.anticheat.neural.ReplayLayouts.UNTAGGED : detector;
         Objects.requireNonNull(replayId, "replayId");
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(playerName, "playerName");

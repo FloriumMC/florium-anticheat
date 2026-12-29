@@ -23,8 +23,6 @@ import com.github.retrooper.packetevents.util.Vector3i;
 import com.github.retrooper.packetevents.wrapper.play.client.*;
 import com.github.retrooper.packetevents.wrapper.play.server.*;
 import dev.florium.anticheat.FloriumAC;
-import dev.florium.anticheat.checks.neural.aim.AimMLCheck;
-import dev.florium.anticheat.checks.neural.aim.AimPositionHistory;
 import dev.florium.anticheat.compat.common.ServerCompatibility;
 import dev.florium.anticheat.config.ConfigCache;
 import dev.florium.anticheat.events.MovementFrameEvent;
@@ -276,7 +274,6 @@ public final class NetworkPacketListener implements PacketListener {
 
     private void markTeleport(PlayerProfile profile) {
         profile.getMovementCheckRunner().reset();
-        AimMLCheck.invalidateFrame(profile);
         NeuralCheckRegistry.boundary(profile.getPlayer().getUniqueId());
         profile.setLastTeleport(System.currentTimeMillis());
         profile.setIgnoreFirstTick(true);
@@ -337,13 +334,8 @@ public final class NetworkPacketListener implements PacketListener {
                 profile.getTo().getYaw(),
                 profile.getTo().getPitch());
         RotationEvent rotation = hasRotation ? new RotationEvent(profile, frameFrom, frameTo) : null;
-        Rotation aimDelta = rotation == null ? Rotation.ZERO : rotation.getDelta();
-        AimPositionHistory.record(
-                player.getUniqueId(),
-                profile.getTo(),
-                receivedAt,
-                profile.isSneaking()
-        );
+        Rotation rotationDelta = rotation == null ? Rotation.ZERO : rotation.getDelta();
+        NeuralCheckRegistry.position(profile, receivedAt);
         if (rotation != null) {
             profile.packetRotation = frameTo;
 
@@ -359,10 +351,10 @@ public final class NetworkPacketListener implements PacketListener {
             }
         }
         if (receivedAt - profile.getLastTeleport() < 500L) {
-            AimMLCheck.invalidateFrame(profile);
+            NeuralCheckRegistry.frameGap(profile);
         } else {
             // One accepted flying packet advances every neural collector exactly once.
-            profile.run(new MovementFrameEvent(aimDelta, hasRotation && !isTeleporting,
+            profile.run(new MovementFrameEvent(rotationDelta, hasRotation && !isTeleporting,
                     hasPosition, receivedAt, next));
         }
 

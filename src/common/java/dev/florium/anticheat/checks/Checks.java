@@ -11,6 +11,7 @@ import dev.florium.anticheat.checks.combat.attack.HitboxesCheck;
 import dev.florium.anticheat.checks.combat.attack.WallAttackCheck;
 import dev.florium.anticheat.checks.movement.BaritoneCheck;
 import dev.florium.anticheat.checks.movement.GhostBlockCheck;
+import dev.florium.anticheat.checks.movement.NoDelayCheck;
 import dev.florium.anticheat.checks.network.*;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
 import dev.florium.anticheat.compat.common.ServerCompatibility;
@@ -57,7 +58,8 @@ public class Checks {
                 AimGcdCheck::new,
                 GhostBlockCheck::new,
                 CriticalStepCheck::new,
-                HitboxesCheck::new
+                HitboxesCheck::new,
+                NoDelayCheck::new
 //                PredictionCheck::new
         ));
         for (var definition : NeuralCheckRegistry.all()) {

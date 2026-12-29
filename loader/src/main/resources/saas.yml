@@ -1,10 +1,12 @@
 # Connection used both to download the FloriumAC core and by its SaaS client.
 saas:
+  # main or empty selects the standard core. Example: beta loads florium-core-beta.jar.
+  branch: main
   enabled: true
-  # HTTP and WebSocket use the same host, port and path prefix.
-  # May include a proxy prefix (e.g. http://ac.example.org/cloud).
+  # HTTPS and WSS use the same host, port and path prefix. HTTP is for loopback only.
+  # Copy the HTTPS address from the Florium panel (optional prefix, e.g. https://ac.example.org/cloud).
   # The proxy must strip that prefix before forwarding to SaaS /v1/... routes.
-  url: "http://url"
+  url: ""
   api-key: "change-me"
   connect-timeout-ms: 5000
   request-timeout-ms: 60000

@@ -1,7 +1,6 @@
 package dev.florium.anticheat.manual;
 
-import dev.florium.anticheat.api.neural.XrayCapture;
-import dev.florium.anticheat.api.neural.AimCapture;
+import dev.florium.anticheat.neural.ReplayLayouts;
 import dev.florium.anticheat.api.neural.NeuralSchema;
 
 import java.util.ArrayList;
@@ -37,18 +36,8 @@ public record ManualReplay(
     public static final int CURRENT_SCHEMA_VERSION = 5;
     static final int LEGACY_SCHEMA_VERSION = 3;
 
-    public NeuralSchema aimSampleSchema(int channels) {
-        if (schemaVersion >= 4 && channels == AimCapture.TICK.channels().size()) {
-            return schemaVersion >= 5 ? AimCapture.PACKETS : AimCapture.TICK;
-        }
-        return AimCapture.archivedSchema(channels);
-    }
-
-    public NeuralSchema xraySampleSchema() {
-        if (!XrayCapture.ROUTE.version().equals(featureSchema)) {
-            throw new IllegalArgumentException("Unsupported Xray replay schema");
-        }
-        return XrayCapture.ROUTE;
+    public NeuralSchema sampleSchema(int channels) {
+        return ReplayLayouts.replay(detector, schemaVersion, channels, featureSchema);
     }
 
     public ManualReplay(int schemaVersion, UUID replayId, UUID playerId, String playerName,
@@ -60,7 +49,7 @@ public record ManualReplay(
     }
 
     public ManualReplay {
-        detector = detector == null ? "aim" : detector;
+        detector = detector == null ? ReplayLayouts.UNTAGGED : detector;
         if (!detector.matches("[a-z][a-z0-9-]*")) throw new IllegalArgumentException("Invalid replay detector");
         Objects.requireNonNull(replayId, "replayId");
         Objects.requireNonNull(playerId, "playerId");
@@ -84,7 +73,7 @@ public record ManualReplay(
                         List<Frame> frames, List<Action> actions, List<List<List<Double>>> samples,
                         Prediction prediction, InventorySnapshot inventory) {
         this(schemaVersion,replayId,playerId,playerName,targetId,targetName,capturedAt,endedAt,worldName,
-                frames,actions,samples,prediction,inventory,"aim");
+                frames,actions,samples,prediction,inventory,ReplayLayouts.UNTAGGED);
     }
 
     /** Compatibility constructor for schema 1/2 replays and callers. */

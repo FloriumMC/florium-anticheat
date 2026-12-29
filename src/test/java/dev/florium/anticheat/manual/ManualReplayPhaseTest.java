@@ -15,8 +15,8 @@ class ManualReplayPhaseTest {
     }
 
     @Test void sameWidthReplaysKeepTheirOriginalEncoding() {
-        assertEquals("aim-tick-v6", replay(3).aimSampleSchema(16).version());
-        assertEquals(AimCapture.TICK, replay(4).aimSampleSchema(16));
-        assertEquals(AimCapture.PACKETS, replay(ManualReplay.CURRENT_SCHEMA_VERSION).aimSampleSchema(16));
+        assertEquals("aim-tick-v6", replay(3).sampleSchema(16).version());
+        assertEquals(AimCapture.TICK, replay(4).sampleSchema(16));
+        assertEquals(AimCapture.PACKETS, replay(ManualReplay.CURRENT_SCHEMA_VERSION).sampleSchema(16));
     }
 }

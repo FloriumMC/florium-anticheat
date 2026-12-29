@@ -1,12 +1,9 @@
 package dev.florium.anticheat.gui.impl;
 
-import dev.florium.anticheat.api.neural.XrayCapture;
-import dev.florium.anticheat.api.neural.CrystalCapture;
 import static dev.florium.anticheat.utils.MessageUtils.probabilityColor;
 import static dev.florium.anticheat.utils.MessageUtils.wrapColors;
 
 import dev.florium.anticheat.FloriumAC;
-import dev.florium.anticheat.api.neural.AimCapture;
 import dev.florium.anticheat.api.neural.PassiveProfile;
 import dev.florium.anticheat.checks.Checks;
 import dev.florium.anticheat.checks.neural.NeuralCheck;
@@ -313,7 +310,7 @@ public final class PassiveProfileGui extends AbstractGui {
             try {
                 var window = entry.window();
                 processing = true;
-                inferArchivedWindow(window).whenComplete(onViewer(viewer, (result, failure) -> {
+                inferArchivedWindow(window, entry.summary().playerId()).whenComplete(onViewer(viewer, (result, failure) -> {
                     processing = false;
                     if (!canView(viewer, mode)) return;
                     if (failure != null) error(viewer, failure);
@@ -347,24 +344,15 @@ public final class PassiveProfileGui extends AbstractGui {
         }
     }
 
-    private static CompletableFuture<SaasClient.InferenceResponse> inferArchivedWindow(PassiveProfile.Window window) {
+    private static CompletableFuture<SaasClient.InferenceResponse> inferArchivedWindow(PassiveProfile.Window window, java.util.UUID player) {
         var detector = NeuralCheckRegistry.require(window.detector());
         String model = Checks.getInstances().get(detector.check()) instanceof NeuralCheck check
                 ? check.model() : "default";
         if (window.named()) {
-            return SaasClient.inferNeural(new NeuralWindow(window.detector(), window.fields()), model, null, false);
+            return SaasClient.inferNeural(new NeuralWindow(window.detector(), window.fields()), model, player, false);
         }
-        var schema = switch (detector.id()) {
-            case "aim" -> AimCapture.readSchema(window.featureSchema());
-            case "xray" -> XrayCapture.ROUTE;
-            case "crystal" -> CrystalCapture.OMNI.version().equals(window.featureSchema())
-                    ? CrystalCapture.OMNI : CrystalCapture.TICK;
-            default -> detector.schema();
-        };
-        if (schema == null || !schema.version().equals(window.featureSchema())) {
-            throw new IllegalArgumentException("This window uses an unsupported feature schema.");
-        }
-        return SaasClient.inferNeural(NeuralWindow.archived(schema, window.channels()), model, null, false);
+        var schema = dev.florium.anticheat.neural.ReplayLayouts.recorded(detector.id(), window.featureSchema());
+        return SaasClient.inferNeural(NeuralWindow.archived(schema, window.channels()), model, player, false);
     }
 
     private void openReport(Player viewer, String name, int slot) {

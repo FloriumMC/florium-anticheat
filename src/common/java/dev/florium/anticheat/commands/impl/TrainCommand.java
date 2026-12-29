@@ -6,8 +6,7 @@ import static dev.florium.anticheat.utils.config.Translation.get;
 
 import dev.florium.anticheat.FloriumAC;
 import dev.florium.anticheat.api.neural.TrainingOptions;
-import dev.florium.anticheat.checks.neural.aim.AimDatasetRecording;
-import dev.florium.anticheat.checks.neural.aim.AimTrainingPreview;
+import dev.florium.anticheat.neural.TrainingPreview;
 import dev.florium.anticheat.commands.Command;
 import dev.florium.anticheat.neural.NeuralCheckRegistry;
 import dev.florium.anticheat.neural.NeuralRecording;
@@ -40,7 +39,7 @@ public final class TrainCommand extends Command {
         return "/" + FloriumAC.command
                 + " train <" + String.join("|", detectorIds()) + "> <model-id> [retrain] [epochs|auto]"
                 + " | train status [detector]"
-                + " | train aim preview <player|all|off>";
+                + " | train <detector> preview <player|all|off>";
     }
 
     @Override
@@ -61,20 +60,21 @@ public final class TrainCommand extends Command {
     @Override
     public boolean onCommand(
             @NotNull CommandSender sender, String[] args) {
-        if (args.length == 3 && "aim".equalsIgnoreCase(args[0]) && "preview".equalsIgnoreCase(args[1])) {
+        if (args.length == 3 && isDetector(args[0]) && "preview".equalsIgnoreCase(args[1])) {
+            String detector = args[0].toLowerCase(Locale.ROOT);
             if ("off".equalsIgnoreCase(args[2])) {
-                AimTrainingPreview.stop(sender);
-                sender.sendMessage(wrapColors("&7Aim preview stopped."));
+                TrainingPreview.stop(sender);
+                sender.sendMessage(wrapColors("&7[" + detector + "] preview stopped."));
             } else if ("all".equalsIgnoreCase(args[2])) {
-                AimTrainingPreview.watchAll(sender);
-                sender.sendMessage(wrapColors("&7Aim preview shows suspicious attack windows for all players."));
+                TrainingPreview.watchAll(detector, sender);
+                sender.sendMessage(wrapColors("&7[" + detector + "] preview shows suspicious windows for all players."));
             } else {
                 var target = Bukkit.getPlayerExact(args[2]);
                 if (target == null) {
                     sender.sendMessage(wrapColors("&cPlayer is offline: " + args[2]));
                 } else {
-                    AimTrainingPreview.watch(sender, target);
-                    sender.sendMessage(wrapColors("&7Aim preview for &f" + target.getName() + "&7. Scores appear after attack windows."));
+                    TrainingPreview.watch(detector, sender, target);
+                    sender.sendMessage(wrapColors("&7[" + detector + "] preview for &f" + target.getName() + "&7. Scores appear after each window."));
                 }
             }
             return true;
@@ -97,8 +97,7 @@ public final class TrainCommand extends Command {
             return true;
         }
 
-        long activeRecordings = "aim".equals(options.detector()) ? AimDatasetRecording.activeCount()
-                : NeuralRecording.activeCount(options.detector());
+        long activeRecordings = NeuralRecording.activeCount(options.detector());
         if (activeRecordings > 0) {
             sender.sendMessage(wrapColors(format("train.recording-active",
                     "count", String.valueOf(activeRecordings))));
@@ -123,27 +122,13 @@ public final class TrainCommand extends Command {
     }
 
     private static CompletableFuture<Void> flushSelected(CommandSender sender, String detector) {
-        if ("aim".equals(detector)) {
-            return AimDatasetRecording.flush()
-                .thenCompose(flush -> {
-                    if (flush.pendingReview()) {
-                        return java.util.concurrent.CompletableFuture
-                                .failedFuture(new IllegalStateException(
-                                get("train.pending-review")));
-                    }
-                    if (flush.submitted() > 0) {
-                        SaasCommandSupport.send(
-                                sender,
-                                format("train.uploaded",
-                                        "accepted", String.valueOf(flush.accepted()),
-                                        "submitted", String.valueOf(flush.submitted()),
-                                        "rejected", String.valueOf(flush.rejected())));
-                    }
-                    return CompletableFuture.<Void>completedFuture(null);
-                });
-        }
-        return NeuralRecording.flush(detector).thenAccept(pending -> {
-            if (pending) throw new IllegalStateException(get("train.pending-review"));
+        return NeuralRecording.flush(detector).thenAccept(flush -> {
+            if (flush.pendingReview()) throw new IllegalStateException(get("train.pending-review"));
+            if (flush.submitted() > 0) {
+                SaasCommandSupport.send(sender, format("train.uploaded",
+                        "accepted", String.valueOf(flush.accepted()), "submitted", String.valueOf(flush.submitted()),
+                        "rejected", String.valueOf(flush.rejected())));
+            }
         });
     }
 
@@ -222,10 +207,9 @@ public final class TrainCommand extends Command {
         List<String> suggestions;
         if (args.length == 1) suggestions = java.util.stream.Stream.concat(detectorIds().stream(),
                 java.util.stream.Stream.of("status")).toList();
-        else if (args.length == 2 && "aim".equalsIgnoreCase(args[0])) suggestions = List.of("default", "status", "preview");
-        else if (args.length == 2 && isDetector(args[0])) suggestions = List.of("default", "status");
+        else if (args.length == 2 && isDetector(args[0])) suggestions = List.of("default", "status", "preview");
         else if (args.length == 2 && "status".equalsIgnoreCase(args[0])) suggestions = detectorIds();
-        else if (args.length == 3 && "aim".equalsIgnoreCase(args[0]) && "preview".equalsIgnoreCase(args[1]))
+        else if (args.length == 3 && isDetector(args[0]) && "preview".equalsIgnoreCase(args[1]))
             suggestions = java.util.stream.Stream.concat(java.util.stream.Stream.of("all", "off"),
                     Bukkit.getOnlinePlayers().stream().map(org.bukkit.entity.Player::getName)).toList();
         else if (args.length >= 3 && isDetector(args[0])) {

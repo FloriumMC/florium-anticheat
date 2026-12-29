@@ -2,6 +2,7 @@ package dev.florium.anticheat.checks.neural.anchor;
 
 import dev.florium.anticheat.geometry.MathUtil;
 import dev.florium.anticheat.neural.NeuralWindow;
+import dev.florium.anticheat.neural.NeuralRecording;
 import org.bukkit.util.Vector;
 
 import java.util.ArrayDeque;
@@ -31,6 +32,7 @@ final class AnchorHistory {
     }
 
     void clear() {
+        NeuralRecording.discard(capture);
         history.clear();
         pending.clear();
         capture = null;
@@ -41,10 +43,10 @@ final class AnchorHistory {
             if (!tick.actions().isEmpty()) {
                 pending.addAll(history);
                 pending.add(tick);
-                capture = captureOf(tick);
+                selectCapture(tick);
             }
         } else {
-            if (capture == null) capture = captureOf(tick);
+            selectCapture(tick);
             pending.add(tick);
         }
         remember(tick);
@@ -56,14 +58,18 @@ final class AnchorHistory {
         pending.clear();
         Consumer<NeuralWindow> destination = capture != null ? capture : predictor;
         capture = null;
-        destination.accept(AnchorInputFrame.window(frames(window)));
+        try {
+            destination.accept(AnchorInputFrame.window(frames(window)));
+        } finally {
+            NeuralRecording.discard(destination);
+        }
     }
 
-    private static Consumer<NeuralWindow> captureOf(Tick tick) {
+    private void selectCapture(Tick tick) {
         for (Action action : tick.actions()) {
-            if (action.capture() != null) return action.capture();
+            if (capture == null) capture = action.capture();
+            else if (capture != action.capture()) NeuralRecording.discard(action.capture());
         }
-        return null;
     }
 
     private void remember(Tick tick) {

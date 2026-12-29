@@ -53,7 +53,7 @@ public final class WSClient extends WebSocketClient {
             BiConsumer<WSClient, Exception> errorHandler,
             Consumer<WSClient> closeHandler
     ) {
-        super(requireWebSocketUri(serverUri), new org.java_websocket.drafts.Draft_6455(),
+        super(dev.florium.anticheat.api.config.SaasEndpoint.requireWebSocket(serverUri), new org.java_websocket.drafts.Draft_6455(),
                 createHeaders(apiKey), 5000);
         this.openHandler = openHandler;
         this.messageHandler = messageHandler;
@@ -113,19 +113,6 @@ public final class WSClient extends WebSocketClient {
         } else {
             System.err.println("[websocket] " + exception.getMessage());
         }
-    }
-
-    private static URI requireWebSocketUri(URI uri) {
-        if (uri == null) {
-            throw new IllegalArgumentException("Websocket URI must not be null");
-        }
-
-        String scheme = uri.getScheme();
-        if (!"ws".equalsIgnoreCase(scheme) && !"wss".equalsIgnoreCase(scheme)) {
-            throw new IllegalArgumentException("Websocket URI must use ws:// or wss://");
-        }
-
-        return uri;
     }
 
     private static Map<String, String> createHeaders(String apiKey) {

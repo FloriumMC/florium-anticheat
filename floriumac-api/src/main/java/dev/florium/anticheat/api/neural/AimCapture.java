@@ -12,7 +12,7 @@ public final class AimCapture {
     public static final int TARGET_YAW_STEP = 14;
     public static final int TARGET_PITCH_STEP = 15;
     /** v9 uses an out-of-range yaw error for unavailable geometry. */
-    public static final double UNAVAILABLE_TARGET_YAW = 181;
+    public static final double UNAVAILABLE_TARGET_YAW = NeuralSchema.UNAVAILABLE_TARGET_YAW;
     public static final int GEOMETRY_VALID = 16;
     public static final int TRACKING_CHANNELS = 17;
 

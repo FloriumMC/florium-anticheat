@@ -24,12 +24,12 @@ public final class RemoteManualDecisionGui extends AbstractGui {
     private boolean deleteArmed;
     private boolean busy;
 
-    public RemoteManualDecisionGui(Player player, String id, int page, boolean hasReplay) {
+    public RemoteManualDecisionGui(Player player, String id, int page, boolean hasReplay, String detector) {
         super(player);
         this.id = id;
         this.page = Math.max(0, page);
         this.hasReplay = hasReplay;
-        params(45, "%prefix% &7- " + (id.startsWith("crystal|") ? "&d[Crystal]" : "&b[Aim]") + " &7dataset");
+        params(45, "%prefix% &7- " + dev.florium.anticheat.manual.ManualDetectorTag.label(player, detector) + " &7dataset");
     }
 
     @Override

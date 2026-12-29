@@ -5,7 +5,6 @@ import static dev.florium.anticheat.utils.config.Translation.format;
 import static dev.florium.anticheat.utils.config.Translation.get;
 
 import dev.florium.anticheat.FloriumAC;
-import dev.florium.anticheat.checks.neural.aim.AimDatasetRecording;
 import dev.florium.anticheat.commands.Command;
 import dev.florium.anticheat.neural.NeuralCheckRegistry;
 import dev.florium.anticheat.neural.NeuralRecording;
@@ -37,9 +36,9 @@ public final class DatasetCommand extends Command {
     public String getUsage() {
         return "/" + FloriumAC.command
                 + " dataset <legit|cheat|off> <player|all> <check> [context] | "
-                + "dataset <status|audit [model]|clean [model] [confirm]> | "
-                + "dataset remove <player> [confirm] | "
-                + "dataset remove-session <id> [confirm]";
+                + "dataset <status|audit <check> [model]|clean <check> [model] [confirm]> | "
+                + "dataset remove <check> <player> [confirm] | "
+                + "dataset remove-session <check> <id> [confirm]";
     }
 
     @Override
@@ -66,35 +65,39 @@ public final class DatasetCommand extends Command {
     public boolean onCommand(
             @NotNull CommandSender sender, String[] args) {
         String mode = args[0].toLowerCase(Locale.ROOT);
-        if (args.length > 3 && !recordingMode(mode)) {
-            sender.sendMessage(wrapColors(format("command.usage", "usage", getUsage())));
-            return true;
-        }
-        if ("status".equals(mode)) {
+        if ("status".equals(mode) && args.length == 1) {
             showStatus(sender);
             return true;
         }
-        if ("audit".equals(mode)) {
-            runAudit(sender, parseModelIndex(sender, args));
-            return true;
-        }
-        if ("clean".equals(mode)) {
-            int model = parseModelIndex(sender, args);
-            if (model >= 0) {
-                runClean(
-                        sender,
-                        model,
-                        args.length >= 3
-                                && "confirm".equalsIgnoreCase(args[2]));
+        if (List.of("audit", "clean", "remove", "remove-session").contains(mode)) {
+            String detector = args.length >= 2 ? args[1].toLowerCase(Locale.ROOT) : "";
+            if (NeuralCheckRegistry.find(detector) == null) {
+                sender.sendMessage(wrapColors(format("dataset.invalid-check", "checks", String.join(", ", detectorIds()))));
+                return true;
             }
-            return true;
-        }
-        if ("remove".equals(mode)) {
-            removePlayerDataset(sender, args);
-            return true;
-        }
-        if ("remove-session".equals(mode)) {
-            removeDatasetSession(sender, args);
+            boolean confirm = args.length >= 3 && "confirm".equalsIgnoreCase(args[args.length - 1]);
+            int count = args.length - (confirm ? 1 : 0);
+            if (count > 3 || (confirm && "audit".equals(mode)) || (mode.startsWith("remove") && count != 3)) {
+                sender.sendMessage(wrapColors(format("command.usage", "usage", getUsage())));
+                return true;
+            }
+            if ("remove".equals(mode)) removePlayerDataset(sender, detector, args[2], confirm);
+            else if ("remove-session".equals(mode)) removeDatasetSession(sender, detector, args[2], confirm);
+            else {
+                int model = 0;
+                if (count == 3) {
+                    try {
+                        model = Integer.parseInt(args[2]);
+                        if (model < 0) throw new NumberFormatException();
+                    } catch (NumberFormatException invalid) {
+                        sender.sendMessage(wrapColors(get("dataset.invalid-model")));
+                        return true;
+                    }
+                }
+                var operation = "audit".equals(mode) ? SaasClient.auditDataset(detector, model)
+                        : SaasClient.cleanDataset(detector, model, confirm, SaasClient.DatasetActor.of(sender));
+                operation.whenComplete((result, failure) -> showOperation(sender, result, failure));
+            }
             return true;
         }
         if (!recordingMode(mode)) {
@@ -147,11 +150,7 @@ public final class DatasetCommand extends Command {
 
     private static void setRecording(CommandSender sender, Player target, String detector, Boolean cheat, String context) {
         var actor = SaasClient.DatasetActor.of(sender);
-        if ("aim".equals(detector)) {
-            AimDatasetRecording.set(target.getUniqueId(), cheat, context, target.getName(), actor);
-        } else {
-            NeuralRecording.set(target.getUniqueId(), detector, cheat, context, target.getName(), actor);
-        }
+        NeuralRecording.set(target.getUniqueId(), detector, cheat, context, target.getName(), actor);
         SaasClient.recordingAction(detector, target.getUniqueId(), target.getName(), cheat, context, actor)
                 .whenComplete((result, failure) -> {
                     if (failure != null) SaasCommandSupport.sendFailure(sender, failure);
@@ -173,93 +172,53 @@ public final class DatasetCommand extends Command {
             sender.sendMessage(wrapColors("&d[" + progress.detector() + "] &f" + progress.name()
                     + " &7captured=" + progress.captured() + ", uploaded=" + progress.uploaded() + ", queued=" + progress.queued()));
         }
-        for (var definition : NeuralCheckRegistry.all()) {
-            if (definition.id().equals("aim")) continue;
-            SaasClient.neuralRequest(definition.id(), "dataset/stats", null).whenComplete((stats, failure) -> {
-                if (failure != null) SaasCommandSupport.sendFailure(sender, failure);
-                else if (stats.has("indexReady") && !stats.get("indexReady").getAsBoolean())
-                    SaasCommandSupport.send(sender, "&d[" + definition.id() + "] &eИндекс датасетов строится...");
-                else SaasCommandSupport.send(sender, "&d[" + definition.id() + "] &7LEGIT: &a" + stats.get("legit").getAsInt()
-                        + " &7CHEAT: &c" + stats.get("cheats").getAsInt());
-            });
-        }
-        SaasClient.getDatasetStats().whenComplete((stats, failure) -> {
+        SaasClient.getDatasetStats().whenComplete((all, failure) -> {
             if (failure != null) {
                 SaasCommandSupport.sendFailure(sender, failure);
                 return;
             }
-            if (!stats.indexReady) {
-                SaasCommandSupport.send(sender, "&eИндекс датасетов строится. Повторите status чуть позже.");
-                return;
-            }
-            if (stats.refreshing) SaasCommandSupport.send(sender, "&7Индекс обновляется; показан последний готовый снимок.");
-            if (stats.indexError != null) SaasCommandSupport.send(sender, "&cОшибка обновления индекса: " + stats.indexError);
-            SaasCommandSupport.send(
-                    sender,
-                    format("dataset.status",
-                            "legit", String.valueOf(stats.legit),
-                            "cheat", String.valueOf(stats.cheats),
-                            "total", String.valueOf(stats.total),
-                            "legit_sessions", String.valueOf(stats.legitGroups),
-                            "cheat_sessions", String.valueOf(stats.cheatGroups),
-                            "legit_players", String.valueOf(stats.legitPlayers),
-                            "cheat_players", String.valueOf(stats.cheatPlayers)));
-            SaasCommandSupport.send(
-                    sender,
-                    format("dataset.recording-count", "count",
-                            String.valueOf(AimDatasetRecording.activeCount())));
+            all.forEach((detector, stats) -> showStats(sender, detector, stats));
         });
     }
 
-    private static void runAudit(
-            CommandSender sender, int modelIndex) {
-        if (modelIndex < 0) {
+    private static void showStats(CommandSender sender, String detector, SaasClient.DatasetStats stats) {
+        SaasCommandSupport.send(sender, "&d[" + detector + "]");
+        if (!stats.indexReady) {
+            SaasCommandSupport.send(sender, "&eИндекс датасетов строится. Повторите status чуть позже.");
             return;
         }
-        SaasClient.auditDataset(modelIndex)
-                .whenComplete((result, failure) ->
-                        showOperation(sender, result, failure));
+        if (stats.refreshing) SaasCommandSupport.send(sender, "&7Индекс обновляется; показан последний готовый снимок.");
+        if (stats.indexError != null) SaasCommandSupport.send(sender, "&cОшибка обновления индекса: " + stats.indexError);
+        SaasCommandSupport.send(
+                sender,
+                format("dataset.status",
+                        "legit", String.valueOf(stats.legit),
+                        "cheat", String.valueOf(stats.cheats),
+                        "total", String.valueOf(stats.total),
+                        "legit_sessions", String.valueOf(stats.legitGroups),
+                        "cheat_sessions", String.valueOf(stats.cheatGroups),
+                        "legit_players", String.valueOf(stats.legitPlayers),
+                        "cheat_players", String.valueOf(stats.cheatPlayers)));
+        SaasCommandSupport.send(
+                sender,
+                format("dataset.recording-count", "count",
+                        String.valueOf(NeuralRecording.activeCount(detector))));
     }
 
-    private static void runClean(
-            CommandSender sender, int modelIndex, boolean confirm) {
-        SaasClient.cleanDataset(modelIndex, confirm, SaasClient.DatasetActor.of(sender))
-                .whenComplete((result, failure) ->
-                        showOperation(sender, result, failure));
-    }
-
-    private static void removePlayerDataset(
-            CommandSender sender, String[] args) {
-        if (args.length < 2) {
-            sender.sendMessage(wrapColors(format("dataset.remove-usage",
-                    "command", FloriumAC.command)));
-            return;
-        }
-        String playerName = args[1];
+    private static void removePlayerDataset(CommandSender sender, String detector, String playerName, boolean confirm) {
         OfflinePlayer player = Bukkit.getOfflinePlayer(playerName);
-        boolean confirm = args.length >= 3
-                && "confirm".equalsIgnoreCase(args[2]);
         sender.sendMessage(wrapColors(get(confirm
                 ? "dataset.quarantine-player" : "dataset.search-player")));
-        SaasClient.removeDatasetPlayer(
+        SaasClient.removeDatasetPlayer(detector,
                         player.getUniqueId(), playerName, confirm, SaasClient.DatasetActor.of(sender))
                 .whenComplete((result, failure) ->
                         showOperation(sender, result, failure));
     }
 
-    private static void removeDatasetSession(
-            CommandSender sender, String[] args) {
-        if (args.length < 2 || args[1].isBlank()) {
-            sender.sendMessage(wrapColors(format("dataset.remove-session-usage",
-                    "command", FloriumAC.command)));
-            return;
-        }
-        String sessionId = args[1].trim();
-        boolean confirm = args.length >= 3
-                && "confirm".equalsIgnoreCase(args[2]);
+    private static void removeDatasetSession(CommandSender sender, String detector, String sessionId, boolean confirm) {
         sender.sendMessage(wrapColors(get(confirm
                 ? "dataset.quarantine-session" : "dataset.search-session")));
-        SaasClient.removeDatasetSession(sessionId, confirm, SaasClient.DatasetActor.of(sender))
+        SaasClient.removeDatasetSession(detector, sessionId, confirm, SaasClient.DatasetActor.of(sender))
                 .whenComplete((result, failure) ->
                         showOperation(sender, result, failure));
     }
@@ -286,19 +245,6 @@ public final class DatasetCommand extends Command {
         }
     }
 
-    private static int parseModelIndex(
-            CommandSender sender, String[] args) {
-        if (args.length < 2) {
-            return 0;
-        }
-        try {
-            return Integer.parseInt(args[1]);
-        } catch (NumberFormatException exception) {
-            sender.sendMessage(wrapColors(get("dataset.invalid-model")));
-            return -1;
-        }
-    }
-
     @Override
     public List<String> onTabComplete(
             CommandSender sender, String[] args) {
@@ -308,23 +254,20 @@ public final class DatasetCommand extends Command {
                     "status", "audit", "clean", "remove",
                     "remove-session");
         }
-        if (args.length == 2
-                && ("audit".equalsIgnoreCase(args[0])
-                || "clean".equalsIgnoreCase(args[0]))) {
-            List<String> indices = new ArrayList<>();
-            for (SaasClient.ModelInfo model
-                    : SaasClient.getCachedModels()) {
-                indices.add(String.valueOf(model.index));
+        String mode = args[0].toLowerCase(Locale.ROOT);
+        if (List.of("audit", "clean", "remove", "remove-session").contains(mode)) {
+            if (args.length == 2) return detectorIds();
+            if (args.length == 3 && mode.equals("remove"))
+                return Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
+            if (args.length == 3 && (mode.equals("audit") || mode.equals("clean"))) {
+                List<String> indices = new ArrayList<>();
+                for (SaasClient.ModelInfo model : SaasClient.getCachedModels()) {
+                    if (args[1].equalsIgnoreCase(model.detector)) indices.add(String.valueOf(model.index));
+                }
+                if (mode.equals("clean")) indices.add("confirm");
+                return indices;
             }
-            return indices;
-        }
-        if (args.length == 2
-                && "remove".equalsIgnoreCase(args[0])) {
-            List<String> players = new ArrayList<>();
-            for (Player player : Bukkit.getOnlinePlayers()) {
-                players.add(player.getName());
-            }
-            return players;
+            return args.length == 4 && !mode.equals("audit") ? List.of("confirm") : List.of();
         }
         if (args.length == 2
                 && !"status".equalsIgnoreCase(args[0])) {
@@ -348,15 +291,6 @@ public final class DatasetCommand extends Command {
                     "cheat_snap",
                     "cheat_randomized");
         }
-        if (args.length == 3
-                && "clean".equalsIgnoreCase(args[0])) {
-            return List.of("confirm");
-        }
-        if (args.length == 3
-                && ("remove".equalsIgnoreCase(args[0])
-                || "remove-session".equalsIgnoreCase(args[0]))) {
-            return List.of("confirm");
-        }
-        return null;
+        return List.of();
     }
 }

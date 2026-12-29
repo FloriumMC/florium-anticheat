@@ -1,5 +1,6 @@
 package dev.florium.anticheat;
 
+import dev.florium.anticheat.api.config.CoreBranch;
 import dev.florium.anticheat.api.Bootstraper;
 import dev.florium.anticheat.api.UpdateController;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
@@ -37,19 +38,22 @@ public final class Loader extends JavaPlugin implements UpdateController {
     private Path previousJar;
     private Path pendingJar;
     private volatile CoreManifest manifest;
+    private CoreBranch branch;
     private boolean startupCoreUpdated;
 
     @Override
     public void onLoad() {
         loadSaasConfig();
         Path runtime = getDataFolder().toPath().resolve("runtime");
-        coreJar = runtime.resolve("floriumac-core.jar");
+        branch = new CoreBranch(saasConfig.getString("branch", saasConfig.getString("saas.branch", "main")));
+        if (!branch.main()) runtime = runtime.resolve(branch.stem());
+        coreJar = runtime.resolve(branch.stem() + ".jar");
         previousJar = runtime.resolve("floriumac-core.previous.jar");
         pendingJar = runtime.resolve("floriumac-core.pending.jar");
 
         try {
             Files.createDirectories(runtime);
-            manifest = CoreManifest.fetch();
+            manifest = CoreManifest.fetch(branch);
         } catch (IOException failure) {
             getLogger().log(Level.SEVERE,
                     "Cannot initialize runtime or verify core against GitHub", failure);
@@ -237,7 +241,7 @@ public final class Loader extends JavaPlugin implements UpdateController {
         var response = CoreDownload.httpCheck(settings.uri(), settings.token(), currentHash,
                 settings.connectTimeout(), settings.requestTimeout());
         if (!CoreDownload.updateAvailable(response, currentHash)) return false;
-        CoreManifest.fetch().requireCurrent(response.header("X-Florium-Sha256"));
+        if (branch.main()) CoreManifest.fetch(branch).requireCurrent(response.header("X-Florium-Sha256"));
         return true;
     }
 
@@ -303,7 +307,7 @@ public final class Loader extends JavaPlugin implements UpdateController {
         }
         CoreHandle restored = null;
         try {
-            manifest.requireTrusted(sha256(previousJar));
+            verifyCached(previousJar);
             Files.copy(previousJar, coreJar,
                     StandardCopyOption.REPLACE_EXISTING);
             restored = loadCore(coreJar);
@@ -328,7 +332,7 @@ public final class Loader extends JavaPlugin implements UpdateController {
         }
         CoreHandle restored = null;
         try {
-            manifest.requireTrusted(sha256(previousJar));
+            verifyCached(previousJar);
             Files.copy(previousJar, coreJar,
                     StandardCopyOption.REPLACE_EXISTING);
             restored = loadCore(coreJar);
@@ -359,7 +363,7 @@ public final class Loader extends JavaPlugin implements UpdateController {
         int connectTimeout = Math.max(1000, saasConfig.getInt("saas.connect-timeout-ms", 5000));
         int requestTimeout = Math.max(1000, saasConfig.getInt("auto-update.download-timeout-ms", 30000));
         long maximum = Math.max(1L, saasConfig.getLong("auto-update.max-jar-size-mb", 64L)) * 1024L * 1024L;
-        return new UpdateSettings(CoreDownload.updateUri(baseUrl), token, connectTimeout, requestTimeout, maximum);
+        return new UpdateSettings(CoreDownload.updateUri(baseUrl, branch), token, connectTimeout, requestTimeout, maximum);
     }
 
     private record UpdateSettings(URI uri, String token, int connectTimeout, int requestTimeout, long maximum) {}
@@ -378,8 +382,8 @@ public final class Loader extends JavaPlugin implements UpdateController {
         Files.deleteIfExists(temporary);
         try {
             String hash = verifyDownload(response, temporary, settings.maximum());
-            CoreManifest release = core == null ? manifest : CoreManifest.fetch();
-            release.requireCurrent(hash);
+            CoreManifest release = core == null ? manifest : CoreManifest.fetch(branch);
+            if (branch.main()) release.requireCurrent(hash);
             installOrStage(temporary);
             manifest = release;
             getLogger().info("Florium core downloaded successfully: " + hash.substring(0, 12));
@@ -434,9 +438,17 @@ public final class Loader extends JavaPlugin implements UpdateController {
         }
     }
 
+    private void verifyCached(Path path) throws IOException {
+        if (branch.main()) {
+            String commit = manifest.requireTrusted(sha256(path));
+            getLogger().info("Verified core: https://github.com/FloriumMC/florium-anticheat/commit/" + commit);
+        } else {
+            validateJar(path);
+        }
+    }
+
     private CoreHandle loadCore(Path path) throws Exception {
-        String commit = manifest.requireTrusted(sha256(path));
-        getLogger().info("Verified core: https://github.com/FloriumMC/florium-anticheat/commit/" + commit);
+        verifyCached(path);
         CoreClassLoader classLoader = new CoreClassLoader(
                 new java.net.URL[]{path.toUri().toURL()},
                 getClass().getClassLoader());
@@ -462,7 +474,8 @@ public final class Loader extends JavaPlugin implements UpdateController {
             Files.copy(coreJar, previousJar,
                     StandardCopyOption.REPLACE_EXISTING);
         }
-        manifest.requireCurrent(sha256(pendingJar));
+        if (branch.main()) manifest.requireCurrent(sha256(pendingJar));
+        else validateJar(pendingJar);
         replace(pendingJar, coreJar);
     }
 

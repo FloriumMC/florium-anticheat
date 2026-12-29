@@ -1,7 +1,9 @@
 # Connection used both to download the FloriumAC core and by its SaaS client.
 saas:
+  # main or empty selects the standard core. Example: beta loads florium-core-beta.jar.
+  branch: main
   enabled: true
-  # Keep the URL on a private network.
+  # Use HTTPS for remote services. Plain HTTP is accepted only on loopback.
   url: "https://ac.florium.net"
   api-key: "change-me"
   connect-timeout-ms: 5000
